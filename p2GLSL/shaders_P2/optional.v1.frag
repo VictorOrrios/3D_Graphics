@@ -133,10 +133,10 @@ vec3 disneyBRDF(DisneyMaterial m, vec3 N, vec3 V, vec3 L) {
     brdfColor += diffuse * (1.0 - m.metallic);
 
     // Sheen term
-    float grazing = 1.0 - VdotH;
-    float sheen = m.sheen * pow(grazing, 5.0);
-    vec3 sheenColor = mix(vec3(1.0), tint, m.sheenTint);
-    brdfColor += sheenColor * sheen;
+    float FH = pow(1.0 - VdotH, 5.0);
+    vec3 sheenColor = mix(vec3(1.0),tint,m.sheenTint);
+    vec3 sheen = m.sheen * FH * sheenColor;
+    brdfColor += sheen;
 
     // Clearcoat term
     vec3 clearcoat = vec3(0.0);

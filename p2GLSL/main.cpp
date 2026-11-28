@@ -1,5 +1,10 @@
 #include <IGL/BOX.h>
 #include <IGL/IGlib.h>
+#include <X11/X.h>
+
+// #include "bunny.hpp"
+#include "glm/common.hpp"
+#include "glm/ext/matrix_transform.hpp"
 
 #define GLM_FORCE_RADIANS
 #include <glm/glm.hpp>
@@ -8,7 +13,14 @@
 
 #define PI 3.141592f
 
+// Mouse vars
+int mouseX = 0, mouseY = 0;
+
+// Window vars
+int wWidth = 500, wHeight = 500;
+
 // Scene object IDs
+const float objScale = 1.0;
 int objId = -1;
 
 // CB declaration
@@ -23,7 +35,7 @@ int main(int argc, char **argv) {
   std::locale::global(std::locale("spanish")); // Spanish accents
 #endif
   std::string vertexShader = std::string(SHADERS_PATH) + "/disney2012.vert";
-  std::string fragmentShader = std::string(SHADERS_PATH) + "/optional.v1.frag";
+  std::string fragmentShader = std::string(SHADERS_PATH) + "/optional.v5.frag";
   if (!IGlib::init(vertexShader.c_str(), fragmentShader.c_str()))
     return -1;
 
@@ -52,7 +64,15 @@ int main(int argc, char **argv) {
                            cubeVertexPos, cubeVertexColor, cubeVertexNormal,
                            cubeVertexTexCoord, cubeVertexTangent);
 
+  /*
+      objId =
+          IGlib::createObj(bunnyNTriangleIndex, bunnyNVertex,
+     bunnyTriangleIndex, bunnyVertexPos, bunnyVertexColor, bunnyVertexNormal,
+                           bunnyVertexTexCoord, bunnyVertexTangent);
+                           */
+
   glm::mat4 modelMat = glm::mat4(1.0f);
+  modelMat = glm::scale(modelMat, glm::vec3(objScale));
   IGlib::setModelMat(objId, modelMat);
 
   // Add textures here
@@ -83,6 +103,8 @@ int main(int argc, char **argv) {
 
 void resizeFunc(int width, int height) {
   // Adjust aspect ratio to window size
+  wWidth = width;
+  wHeight = height;
 }
 
 void idleFunc() {
@@ -90,7 +112,16 @@ void idleFunc() {
   static float angle = 0.0f;
   angle = (angle > PI * 2.0f) ? 0 : angle + 0.01f;
 
-  modelMat = glm::rotate(modelMat, angle, glm::vec3(1.0f, 1.0f, 0.0f));
+  glm::vec2 mouseUV(
+      float(mouseX)/wWidth,
+      float(mouseY)/wHeight
+  );
+
+  //modelMat = glm::translate(modelMat, glm::vec3(0.0f, -2.0f, 0.0f));
+  //modelMat = glm::rotate(modelMat, angle, mouseDir);
+  modelMat = glm::rotate(modelMat, mouseUV.x*2.0f-1.0f, glm::vec3(0.0f,1.0f,0.0f));
+  modelMat = glm::rotate(modelMat, mouseUV.y*2.0f-1.0f, glm::vec3(1.0f,0.0f,0.0f));
+  modelMat = glm::scale(modelMat, glm::vec3(objScale));
 
   IGlib::setModelMat(objId, modelMat);
 }
@@ -116,4 +147,7 @@ void mouseFunc(int button, int state, int x, int y) {
             << std::endl;
 }
 
-void mouseMotionFunc(int x, int y) {}
+void mouseMotionFunc(int x, int y) {
+    mouseX = x;
+    mouseY = y;
+}

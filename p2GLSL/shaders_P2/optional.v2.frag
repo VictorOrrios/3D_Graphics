@@ -48,11 +48,11 @@ struct Light {
 // Per light definition
 const int LIGHT_COUNT = 3;
 const Light lights[LIGHT_COUNT] = Light[](
-        Light(vec3(0.0, 0.0, 0.0), vec3(1.0), 5.0, 0, vec3(0.0),0.0),
-        Light(vec3(-3.0, 0.0, -3.0), vec3(0.0, 0.0, 1.0), 1.0, 1, normalize(vec3(1,0,1)),0.0),
-        Light(vec3(0.0, 5.0, -6.0), vec3(1.0, 0.0, 0.0), 5.0, 2, vec3(0,-1,0),0.97)
+        Light(vec3(0.0, 0.0, 0.0), vec3(1.0), 5.0, 0, vec3(0.0), 0.0),
+        Light(vec3(-3.0, 0.0, -3.0), vec3(0.0, 0.0, 1.0), 1.0, 1, normalize(vec3(1, 0, 1)), 0.0),
+        Light(vec3(0.0, 5.0, -6.0), vec3(1.0, 0.0, 0.0), 5.0, 2, vec3(0, -1, 0), 0.97)
     );
-vec3 Ia = vec3(0.0);
+vec3 Ia = vec3(0.1);
 
 out vec4 outColor;
 
@@ -83,31 +83,41 @@ float G_Smith(float NdotV, float NdotL, float k) {
 
 // Schlick scalar for sheen
 float F_SchlickScalar(float F0, float cosTheta) {
-    return 0.0;
+    float pow5 = pow(1.0 - cosTheta, 5.0);
+    return F0 + (1.0 - F0) * pow5;
 }
 
 // GTR1 used by Disney for clearcoat (normalized)
 float D_GTR1(float NdotH, float alpha) {
-    return 0.0;
+    float alpha2 = alpha * alpha;
+    float cos2 = NdotH * NdotH;
+    return (alpha2 - 1.0) / (PI * log(alpha2) * (1.0 + (alpha2 - 1.0) * cos2));
 }
 
 // Main Disney BRDF evaluation
 vec3 disneyBRDF(DisneyMaterial m, vec3 N, vec3 V, vec3 L) {
     vec3 brdfColor = vec3(0.0);
 
-    vec3 H = normalize(L + V);
-    float NdotL = clamp(dot(N, L), 0.0, 1.0); // cos(theta_l)
-    float NdotV = clamp(dot(N, V), 0.0, 1.0); // cos(theta_v)
-    float NdotH = clamp(dot(N, H), 0.0, 1.0); // cos(theta_h)
-    float VdotH = clamp(dot(V, H), 0.0, 1.0); // cos(theta_d)
+    float NdotL = dot(N, L);
+    float NdotV = dot(N, V);
 
-    // Specular term (GGX). TO DO
-    // Use the isotropic microfacet model: (D * F * G) / (4 * NdotL * NdotV)
-    // Remember that F0 depends on the metallic parameter
+    if (NdotL <= 0.0 || NdotV <= 0.0) {
+        return vec3(0.0);
+    }
+
+    vec3 H = normalize(L + V);
+    NdotL = clamp(NdotL, 0.0, 1.0);
+    NdotV = clamp(NdotV, 0.0, 1.0);
+    float NdotH = clamp(dot(N, H), 0.0, 1.0);
+    float VdotH = clamp(dot(V, H), 0.0, 1.0);
+    float LdotH = clamp(dot(L, H), 0.0, 1.0);
+
     float alpha = max(m.roughness * m.roughness, EPSILON);
+    vec3 tint = normalize(m.baseColor);
+
+    // Specular term
     float D = D_GGX(NdotH, alpha);
 
-    vec3 tint = normalize(m.baseColor);
     vec3 specularColor = mix(vec3(1.0), tint, m.specularTint);
     vec3 dielectric_F0 = vec3(0.04) * m.specular * specularColor;
 
@@ -121,35 +131,45 @@ vec3 disneyBRDF(DisneyMaterial m, vec3 N, vec3 V, vec3 L) {
     vec3 specular = D * F * G / max(4 * NdotL * NdotV, EPSILON);
     brdfColor += specular;
 
-    // Diffuse term. TO DO
-    // Disney diffuse: retro-reflection controlled by roughness
-    // Remember that metals do not have a diffuse (Lambertian) component
+    // Diffuse term
     float FD_90 = 0.5 + 2.0 * m.roughness * pow(VdotH, 2.0);
     float FV = pow(1.0 - NdotV, 5.0);
     float FL = pow(1.0 - NdotL, 5.0);
     float fdV = 1.0 + (FD_90 - 1.0) * FV;
     float fdL = 1.0 + (FD_90 - 1.0) * FL;
-    vec3 diffuse = m.baseColor / PI * (fdV * fdL);
+    float FD = fdV * fdL;
+    float diffuseTerm = FD;
+
+    // Subsurface term (modifies diffuse term)
+    if (m.subsurface > 0.0) {
+        float Fss90 = m.roughness * LdotH * LdotH;
+        float Fss = mix(1.0, Fss90, FL) * mix(1.0, Fss90, FV);
+        float denominator = max(NdotL + NdotV, EPSILON);
+        float ss = 1.25 * (Fss * (1.0 / denominator - 0.5) + 0.5);
+
+        diffuseTerm = mix(FD, ss, m.subsurface);
+    }
+
+    vec3 diffuse = m.baseColor * diffuseTerm / PI;
     brdfColor += diffuse * (1.0 - m.metallic);
 
     // Sheen term
-    float grazing = 1.0 - VdotH;
+    float FH = pow(1.0 - VdotH, 5.0);
     vec3 sheenColor = mix(vec3(1.0), tint, m.sheenTint);
-    vec3 sheen = m.sheen * F_Schlick(sheenColor,VdotH);
+    vec3 sheen = m.sheen * FH * sheenColor;
     brdfColor += sheen;
 
     // Clearcoat term
-    vec3 clearcoat = vec3(0.0);
     if (m.clearcoat > 0.0) {
-        float alpha_g = max((1.0-m.clearcoatGloss)*0.1, EPSILON);
+        float clearcoatAlpha = mix(0.1, 0.001, m.clearcoatGloss);
 
-        brdfColor += clearcoat;
-    }
+        float Dr = D_GTR1(NdotH, clearcoatAlpha);
+        float Fr = F_SchlickScalar(0.04, VdotH);
+        float Gr = G_Smith(NdotV, NdotL, 0.25);
 
-    // Subsurface term (approx — slight retro-reflection mix)
-    if (m.subsurface > 0.0) {
-        float LdotH = clamp(dot(L, H), 0.0, 1.0);
-        // diffuse = mix(diffuse, ?, clamp(m.subsurface, 0.0, 1.0));
+        float clearcoatBRDF = m.clearcoat * (Dr * Fr * Gr / 4.0);
+
+        brdfColor += vec3(clearcoatBRDF);
     }
 
     return brdfColor * NdotL;
@@ -160,7 +180,7 @@ vec3 shade(DisneyMaterial m);
 
 void main() {
     // Hard-coded palette: Array of DisneyMaterial
-    int selectedMaterial = 0;
+    int selectedMaterial = 1;
     const DisneyMaterial materials[MATERIAL_COUNT] = DisneyMaterial[](
             // 0: Brushed Gold (metallic)
             DisneyMaterial(vec3(1.00, 0.84, 0.40), 0.0, 1.0, 0.0, 0.5, 0.24, 0.0, 0.0, 0.0, 0.0),
@@ -174,10 +194,10 @@ void main() {
 vec3 bumpMapping(){
     vec3 N = normalize(vNormal);
     vec3 T = vTangent;
-    vec3 B = normalize(cross(T,N));
-    vec3 bump = normalize(texture(normalTex, vTexCoord).rgb* 2.0 - 1.0);
+    vec3 B = normalize(cross(T, N));
+    vec3 bump = normalize(texture(normalTex, vTexCoord).rgb * 2.0 - 1.0);
     mat3 TBN = mat3(T, B, N);
-    return normalize(TBN*bump);
+    return mix(normalize(TBN * bump), N, 0.3);
 }
 
 vec3 shade(DisneyMaterial m) {
@@ -198,10 +218,10 @@ vec3 shade(DisneyMaterial m) {
         float L_distance = length(PtoL);
         vec3 L;
         float intensity;
-        switch(lights[i].type){
+        switch (lights[i].type) {
             case POINT_LIGHT:
             L = normalize(PtoL);
-            intensity = lights[i].intensity/(L_distance*L_distance);
+            intensity = lights[i].intensity / (L_distance * L_distance);
             break;
 
             case DIRECTIONAL_LIGHT:
@@ -211,8 +231,8 @@ vec3 shade(DisneyMaterial m) {
 
             case SPOT_LIGHT:
             L = normalize(PtoL);
-            float cos = dot(L,-lights[i].direction);
-            if(cos<lights[i].spot_cutoff) continue;
+            float cos = dot(L, -lights[i].direction);
+            if (cos < lights[i].spot_cutoff) continue;
             intensity = lights[i].intensity;
             break;
         }
