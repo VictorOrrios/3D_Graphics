@@ -203,7 +203,7 @@ vec3 bumpMapping(){
     vec3 B = normalize(cross(T, N));
     vec3 bump = normalize(texture(normalTex, vTexCoord).rgb * 2.0 - 1.0);
     mat3 TBN = mat3(T, B, N);
-    return mix(normalize(TBN * bump), N, 0.3);
+    return mix(normalize(TBN * bump), N, 0.1);
 }
 
 vec3 shade(DisneyMaterial m) {

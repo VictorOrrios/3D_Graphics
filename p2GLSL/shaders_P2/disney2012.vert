@@ -19,7 +19,7 @@ void main() {
     vNormal = normalize((normal * vec4(inNormal, 0.0)).xyz);
     vPos = (modelView * vec4(inPos, 1.0)).xyz;
     vTexCoord = inTexCoord;
-    vTangent = inTangent;
+    vTangent = normalize((normal * vec4(inTangent, 0.0)).xyz);
 
     gl_Position = modelViewProj * vec4(inPos, 1.0);
 }
