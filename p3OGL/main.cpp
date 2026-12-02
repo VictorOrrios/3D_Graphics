@@ -42,6 +42,16 @@ unsigned int normalVBO;
 unsigned int texCoordVBO;
 unsigned int triangleIndexVBO;
 
+// Texturas
+unsigned int colorTexId;
+unsigned int specularTexId;
+unsigned int emiTexId;
+
+// Texturas Uniform
+int uColorTex;
+int uSpecularTex;
+int uEmiTex;
+
 // Variables Uniform
 int uModelViewMat;
 int uModelViewProjMat;
@@ -158,6 +168,17 @@ void initOGL() {
   view[3].z = -6;
 }
 void destroy() {
+  if (inPos != -1)
+    glDeleteBuffers(1, &posVBO);
+  if (inColor != -1)
+    glDeleteBuffers(1, &colorVBO);
+  if (inNormal != -1)
+    glDeleteBuffers(1, &normalVBO);
+  if (inTexCoord != -1)
+    glDeleteBuffers(1, &texCoordVBO);
+  glDeleteBuffers(1, &triangleIndexVBO);
+  glDeleteVertexArrays(1, &vao);
+
   glDetachShader(program, vshader);
   glDetachShader(program, fshader);
   glDeleteShader(vshader);
@@ -243,6 +264,14 @@ void initObj() {
     glVertexAttribPointer(inTexCoord, 2, GL_FLOAT, GL_FALSE, 0, 0);
     glEnableVertexAttribArray(inTexCoord);
   }
+
+  glGenBuffers(1, &triangleIndexVBO);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, triangleIndexVBO);
+  glBufferData(GL_ELEMENT_ARRAY_BUFFER,
+               cubeNTriangleIndex * sizeof(unsigned int) * 3, cubeTriangleIndex,
+               GL_STATIC_DRAW);
+
+  model = glm::mat4(1.0f);
 }
 
 GLuint loadShader(const char *fileName, GLenum type) {
@@ -278,8 +307,29 @@ unsigned int loadTex(const char *fileName) { return 0; }
 void renderFunc() {
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
   glUseProgram(program);
+
+  glm::mat4 modelView = view * model;
+  glm::mat4 modelViewProj = proj * view * model;
+  glm::mat4 normal = glm::transpose(glm::inverse(modelView));
+  if (uModelViewMat != -1)
+    glUniformMatrix4fv(uModelViewMat, 1, GL_FALSE, &(modelView[0][0]));
+  if (uModelViewProjMat != -1)
+    glUniformMatrix4fv(uModelViewProjMat, 1, GL_FALSE, &(modelViewProj[0][0]));
+  if (uNormalMat != -1)
+    glUniformMatrix4fv(uNormalMat, 1, GL_FALSE, &(normal[0][0]));
+
+  glBindVertexArray(vao);
+  glDrawElements(GL_TRIANGLES, cubeNTriangleIndex * 3, GL_UNSIGNED_INT,
+                 (void *)0);
 }
-void idleFunc() {}
-void resizeFunc(GLFWwindow *w, int width, int height) {}
+void idleFunc() {
+  model = glm::mat4(1.0f);
+  static float angle = 0.0f;
+  angle = (angle > 3.141592f * 2.0f) ? 0 : angle + 0.01f;
+  model = glm::rotate(model, angle, glm::vec3(1.0f, 1.0f, 0.0f));
+}
+void resizeFunc(GLFWwindow *w, int width, int height) {
+  glViewport(0, 0, width, height);
+}
 void keyboardFunc(GLFWwindow *w, unsigned int codepoint) {}
 void mouseFunc(GLFWwindow *w, int button, int action, int mods) {}
