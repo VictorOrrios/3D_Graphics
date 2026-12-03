@@ -10,8 +10,15 @@ const int MATERIAL_COUNT = 2;
 in vec3 vPos;
 in vec3 vNormal;
 in vec2 vTexCoord;
+in vec3 vTangent;
 
+uniform sampler2D colorTex;
+uniform sampler2D specularTex;
 uniform sampler2D emiTex;
+uniform sampler2D normalTex;
+
+uniform vec3 lightPos;
+uniform float lightIntensity;
 
 // Per object properties (Material BRDF definition)
 struct DisneyMaterial {
@@ -28,10 +35,8 @@ struct DisneyMaterial {
 };
 
 // Per light definition
-vec3 Lpos = vec3(0.0, 0.0, 5.0);
 vec3 Ia = vec3(0.3);
 vec3 lightColor = vec3(1.0);
-float lightIntensity = 1.0;
 
 out vec4 outColor;
 
@@ -80,15 +85,18 @@ vec3 disneyBRDF(DisneyMaterial m, vec3 N, vec3 V, vec3 L) {
 	float NdotH = clamp(dot(N, H), 0.0, 1.0); // cos(theta_h)
 	float VdotH = clamp(dot(V, H), 0.0, 1.0); // cos(theta_d)
 
+	vec3 baseColor = texture(colorTex, vTexCoord).rgb;
+	float specular_value = texture(specularTex, vTexCoord).r;
+
     // Specular term (GGX): isotropic microfacet model
 	float alpha = max(m.roughness * m.roughness, EPSILON); // Convert roughness to alpha used in D_GGX (Disney uses perceptual mapping)
 	float D = D_GGX(NdotH, alpha);
 
-	vec3 tint = normalize(m.baseColor); // normalized hue tint
+	vec3 tint = normalize(baseColor); // normalized hue tint
 	vec3 specularColor = mix(vec3(1.0), tint, m.specularTint);
-	vec3 dielectricF0 = vec3(0.04) * m.specular * specularColor;
+	vec3 dielectricF0 = vec3(0.04) * specular_value * specularColor;
 
-	vec3 F0 = mix(dielectricF0, m.baseColor, m.metallic);
+	vec3 F0 = mix(dielectricF0, baseColor, m.metallic);
 	vec3 F = F_Schlick(F0, VdotH);
 
 	float k = (m.roughness + 1.0);
@@ -104,7 +112,7 @@ vec3 disneyBRDF(DisneyMaterial m, vec3 N, vec3 V, vec3 L) {
 	float FV = pow(1.0 - NdotV, 5.0);
 	float fdL = 1.0 + (F_D90 - 1.0) * FL;
 	float fdV = 1.0 + (F_D90 - 1.0) * FV;
-	vec3 diffuse = m.baseColor / PI * (fdV * fdL);
+	vec3 diffuse = baseColor / PI * (fdV * fdL);
 	brdfColor += diffuse * (1.0 - m.metallic); // Metals do not have a diffuse (Lambertian) component
 
     // Sheen term
@@ -141,15 +149,25 @@ void main() {
 	outColor = vec4(shade(materials[selectedMaterial]), 1.0);
 }
 
+vec3 bumpMapping(){
+    vec3 N = normalize(vNormal);
+    vec3 T = vTangent;
+    vec3 B = normalize(cross(N,T));
+    vec3 bump = normalize(texture(normalTex, vTexCoord).rgb * 2.0 - 1.0);
+    mat3 TBN = mat3(T, B, N);
+    return mix(normalize(TBN * bump), N, 0.1);
+}
+
 vec3 shade(DisneyMaterial m) {
 	vec3 shading = vec3(0.0);
 
-	vec3 N = normalize(vNormal);
+	vec3 N = bumpMapping();
 	vec3 V = normalize(-vPos);
-	vec3 L = normalize(Lpos - vPos);
+	vec3 L = normalize(lightPos - vPos);
 
 	// Ambient term
-	vec3 ambient = Ia * m.baseColor * (1.0 - m.metallic);
+	vec3 baseColor = texture(colorTex, vTexCoord).rgb;
+	vec3 ambient = Ia * baseColor * (1.0 - m.metallic);
 	shading += ambient;
 
 	// Specular term + Diffuse term
