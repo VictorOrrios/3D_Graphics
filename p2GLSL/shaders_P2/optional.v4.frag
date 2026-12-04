@@ -42,14 +42,14 @@ struct Light {
     float intensity;
     int type;
     vec3 direction;
-    float spot_max_brightnes;
-    float spot_cutoff;
+    float light_max_brightnes;
+    float light_cutoff;
 };
 
 // Per light definition
 const int LIGHT_COUNT = 3;
 const Light lights[LIGHT_COUNT] = Light[](
-        Light(vec3(0.0, 0.0, 0.0), vec3(1.0), 5.0, 0, vec3(0.0), 0.0, 0.0),
+        Light(vec3(0.0, 0.0, 0.0), vec3(1.0), 8.0, 0, vec3(0.0), 6.0, 7.5),
         Light(vec3(-3.0, 0.0, -3.0), vec3(0.0, 0.0, 1.0), 1.0, 1, normalize(vec3(1, 0, 1)), 0.0, 0.0),
         Light(vec3(0.0, 5.0, -6.0), vec3(1.0, 0.0, 0.0), 5.0, 2, vec3(0, -1, 0), 0.99, 0.97)
     );
@@ -197,13 +197,13 @@ void main() {
     outColor = vec4(shade(materials[selectedMaterial]), 1.0);
 }
 
-vec3 bumpMapping() {
+vec3 bumpMapping(){
     vec3 N = normalize(vNormal);
     vec3 T = vTangent;
-    vec3 B = normalize(cross(T, N));
+    vec3 B = normalize(cross(N,T));
     vec3 bump = normalize(texture(normalTex, vTexCoord).rgb * 2.0 - 1.0);
     mat3 TBN = mat3(T, B, N);
-    return mix(normalize(TBN * bump), N, 0.3);
+    return mix(normalize(TBN * bump), N, 0.1);
 }
 
 vec3 shade(DisneyMaterial m) {
@@ -226,8 +226,14 @@ vec3 shade(DisneyMaterial m) {
         float intensity;
         switch (lights[i].type) {
             case POINT_LIGHT:
+            if(L_distance>lights[i].light_cutoff) continue;
             L = normalize(PtoL);
-            intensity = lights[i].intensity / (L_distance * L_distance);
+            float d_normalized =
+                (L_distance-lights[i].light_max_brightnes)/
+                (lights[i].light_cutoff-lights[i].light_max_brightnes);
+            d_normalized = clamp(1.0-d_normalized,0.0,1.0);
+            float attenuation = d_normalized*d_normalized*d_normalized;
+            intensity = attenuation * lights[i].intensity / (L_distance * L_distance);
             break;
 
             case DIRECTIONAL_LIGHT:
@@ -238,9 +244,8 @@ vec3 shade(DisneyMaterial m) {
             case SPOT_LIGHT:
             L = normalize(PtoL);
             float cos = dot(L, -lights[i].direction);
-            if (cos < lights[i].spot_cutoff) continue;
-            float attenuation = clamp((cos - lights[i].spot_cutoff) / (lights[i].spot_max_brightnes-lights[i].spot_cutoff), 0.0, 1.0);
-            intensity = lights[i].intensity * attenuation;
+            if (cos < lights[i].light_cutoff) continue;
+            intensity = lights[i].intensity;
             break;
         }
         vec3 brdfCos = disneyBRDF(m, N, V, L);
