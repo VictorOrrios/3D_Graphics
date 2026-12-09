@@ -33,7 +33,7 @@ vec3 Ia = vec3(0.3);
 vec3 lightColor = vec3(1.0);
 float lightIntensity = 1.0;
 
-out vec4 outColor;
+layout(location = 0) out vec4 outColor;
 
 // D: GTR2 (GGX / Trowbridge-Reitz) normal distribution function
 float D_GGX(float NdotH, float alpha) {
