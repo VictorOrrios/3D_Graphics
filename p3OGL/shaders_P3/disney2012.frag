@@ -17,7 +17,7 @@ uniform sampler2D specularTex;
 uniform sampler2D emiTex;
 uniform sampler2D normalTex;
 
-uniform vec3 lightPos;
+uniform vec3 lightPosition;
 uniform float lightIntensity;
 
 // Per object properties (Material BRDF definition)
@@ -163,7 +163,7 @@ vec3 shade(DisneyMaterial m) {
 
 	vec3 N = bumpMapping();
 	vec3 V = normalize(-vPos);
-	vec3 L = normalize(lightPos - vPos);
+	vec3 L = normalize(lightPosition - vPos);
 
 	// Ambient term
 	vec3 baseColor = texture(colorTex, vTexCoord).rgb;

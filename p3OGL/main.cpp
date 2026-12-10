@@ -38,7 +38,7 @@ glm::vec3 center(0, 0, 1);
 // Light
 const float light_move_delta = 0.1f;
 const float light_intensity_delta = 0.1f;
-glm::vec3 light_pos(0.0, 0.0, 5.0);
+glm::vec3 light_pos(0.0, 0.0, -5.0);
 float light_intensity = 1.0;
 
 // Mouse
@@ -111,6 +111,10 @@ void initObj();
 void destroy();
 
 // Runtime funcs
+void setProjMat() {
+  proj = glm::perspective(glm::radians(60.0f),
+                          float(window_width) / window_height, 0.1f, 50.0f);
+}
 void setViewMat() { view = glm::lookAt(eye, eye + center, up); }
 
 // Load the specified shader & return shader ID
@@ -195,7 +199,7 @@ void initOGL() {
   glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
   glEnable(GL_CULL_FACE);
 
-  proj = glm::perspective(glm::radians(60.0f), 1.0f, 0.1f, 50.0f);
+  setProjMat();
   setViewMat();
 }
 void destroy() {
@@ -428,9 +432,10 @@ void renderFunc() {
     glUniformMatrix4fv(uModelViewProjMat, 1, GL_FALSE, &(modelViewProj[0][0]));
   if (uNormalMat != -1)
     glUniformMatrix4fv(uNormalMat, 1, GL_FALSE, &(normal[0][0]));
-  if (uLightPosition != -1){
-      light_pos = view*glm::vec4(light_pos,1.0);
-    glUniform3f(uLightPosition, light_pos.x, light_pos.y, light_pos.z);
+  if (uLightPosition != -1) {
+    glm::vec3 light_pos_transformed = view * glm::vec4(light_pos, 1.0);
+    glUniform3f(uLightPosition, light_pos_transformed.x,
+                light_pos_transformed.y, light_pos_transformed.z);
   }
   if (uLightIntensity != -1)
     glUniform1f(uLightIntensity, light_intensity);
@@ -449,6 +454,7 @@ void resizeFunc(GLFWwindow *w, int width, int height) {
   glViewport(0, 0, width, height);
   window_width = width;
   window_height = height;
+  setProjMat();
 }
 void keyboardFunc(GLFWwindow *w, unsigned int codepoint) {
   char key = (char)codepoint;
@@ -514,13 +520,16 @@ void mouseFunc(GLFWwindow *w, int button, int action, int mods) {
   mousePressed = action;
 }
 void mouseMoveFunc(GLFWwindow *window, double xpos, double ypos) {
+  glm::vec2 mouseDelta(xpos - lastMousePos.x, lastMousePos.y - ypos);
+  lastMousePos.x = xpos;
+  lastMousePos.y = ypos;
+
   if (!mousePressed)
     return;
 
   xpos -= window_width / 2.0;
   ypos -= window_height / 2.0;
 
-  glm::vec2 mouseDelta(xpos - lastMousePos.x, lastMousePos.y - ypos);
   glm::vec3 right = glm::cross(center, up);
   glm::vec3 localUp = glm::cross(right, center);
   glm::mat4 m(1.0f);
@@ -528,7 +537,5 @@ void mouseMoveFunc(GLFWwindow *window, double xpos, double ypos) {
   m = glm::rotate(m, mouseDelta.y * sensitivity, right);
   center = m * glm::vec4(center, 1);
 
-  lastMousePos.x = xpos;
-  lastMousePos.y = ypos;
   setViewMat();
 }
