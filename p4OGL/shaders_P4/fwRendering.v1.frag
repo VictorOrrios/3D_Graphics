@@ -34,6 +34,7 @@ vec3 lightColor = vec3(1.0);
 float lightIntensity = 1.0;
 
 layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec4 outVertex;
 
 // D: GTR2 (GGX / Trowbridge-Reitz) normal distribution function
 float D_GGX(float NdotH, float alpha) {
@@ -139,6 +140,7 @@ void main() {
 	DisneyMaterial(vec3(0.95, 0.3, 0.05), 0.0, 0.0, 0.64, 0.75, 0.15, 0.0, 0.0, 0.0, 0.0));
 
 	outColor = vec4(shade(materials[selectedMaterial]), 1.0);
+	outVertex = vec4(vPos,1.0);
 }
 
 vec3 shade(DisneyMaterial m) {

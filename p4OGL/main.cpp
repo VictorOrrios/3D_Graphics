@@ -69,11 +69,13 @@ int uColorTex;
 int uSpecularTex;
 int uEmiTex;
 unsigned int uColorTexPP;
+unsigned int uVertexTexPP;
 
 // FBO
 unsigned int fbo;
 unsigned int colorBuffTexId;
 unsigned int depthBuffTexId;
+unsigned int vertexBuffTexId;
 
 // Attributes
 int inPos;
@@ -264,6 +266,7 @@ void destroy() {
   glDeleteFramebuffers(1, &fbo);
   glDeleteTextures(1, &colorBuffTexId);
   glDeleteTextures(1, &depthBuffTexId);
+  glDeleteTextures(1, &vertexBuffTexId);
 
   glfwDestroyWindow(window);
   glfwTerminate();
@@ -346,6 +349,7 @@ void initShaderPostprocessing(const char *vname, const char *fname) {
 
   uColorTexPP = glGetUniformLocation(postProcessProgram, "colorTex");
   inPosPP = glGetAttribLocation(postProcessProgram, "inPos");
+  uVertexTexPP = glGetUniformLocation(postProcessProgram, "vertexTex");
 }
 
 void initObj() {
@@ -421,6 +425,7 @@ void initFBO() {
   glGenFramebuffers(1, &fbo);
   glGenTextures(1, &colorBuffTexId);
   glGenTextures(1, &depthBuffTexId);
+  glGenTextures(1, &vertexBuffTexId);
 }
 
 GLuint loadShader(const char *fileName, GLenum type) {
@@ -546,6 +551,12 @@ void renderFunc() {
     glUniform1i(uColorTexPP, 0);
   }
 
+  if (uVertexTexPP != -1) {
+    glActiveTexture(GL_TEXTURE0 + 1);
+    glBindTexture(GL_TEXTURE_2D, vertexBuffTexId);
+    glUniform1i(uVertexTexPP, 1);
+  }
+
   glBindVertexArray(planeVAO);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
@@ -578,8 +589,8 @@ void resizeFunc(GLFWwindow *w, int width, int height) {
 void resizeFBO(unsigned int w, unsigned int h) {
   glBindTexture(GL_TEXTURE_2D, colorBuffTexId);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_FLOAT, NULL);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
 
@@ -589,14 +600,22 @@ void resizeFBO(unsigned int w, unsigned int h) {
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
+  glBindTexture(GL_TEXTURE_2D, vertexBuffTexId);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB32F, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+               0);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
                          colorBuffTexId, 0);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
                          depthBuffTexId, 0);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D,
+                         vertexBuffTexId, 0);
 
-  const GLenum buffs[1] = {GL_COLOR_ATTACHMENT0};
-  glDrawBuffers(1, buffs);
+  const GLenum buffs[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+  glDrawBuffers(2, buffs);
   if (GL_FRAMEBUFFER_COMPLETE != glCheckFramebufferStatus(GL_FRAMEBUFFER)) {
     std::cerr << "Error configurando el FBO" << std::endl;
     exit(-1);
