@@ -1,8 +1,10 @@
+#include "glm/ext/matrix_transform.hpp"
 #include <IGL/BOX.h>
 #include <IGL/auxiliar.h>
 
 #include <cmath>
 #include <glad/gl.h>
+#include <string>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
@@ -26,7 +28,15 @@ int window_height = 500;
 // Matrices
 glm::mat4 proj = glm::mat4(1.0f);
 glm::mat4 view = glm::mat4(1.0f);
-glm::mat4 model = glm::mat4(1.0f);
+
+// Objects
+struct MeshObject;
+struct Object {
+    glm::mat4 model = glm::mat4(1.0f);
+    MeshObject* mesh;
+};
+Object cube1;
+Object cube2;
 
 // Camera
 const float speed = 1.f;
@@ -48,46 +58,81 @@ glm::vec2 lastMousePos(0.0f);
 //////////////////////////////////////////////////////////////
 // Variables to access OpenGL Objects
 //////////////////////////////////////////////////////////////
-unsigned int vshader;
-unsigned int fshader;
-unsigned int program;
+struct ProgramPack {
+    // Shader and program
+    unsigned int vshader;
+    unsigned int fshader;
+    unsigned int program;
 
-// VAO
-unsigned int vao;
+    // Texturas Uniform
+    int uColorTex;
+    int uSpecularTex;
+    int uEmiTex;
+    int uNormalTex;
 
-// VBOs que forman parte del objeto
-unsigned int posVBO;
-unsigned int colorVBO;
-unsigned int normalVBO;
-unsigned int texCoordVBO;
-unsigned int tangentVBO;
-unsigned int triangleIndexVBO;
+    // Variables Uniform
+    int uModelViewMat;
+    int uModelViewProjMat;
+    int uNormalMat;
+    int uLightPosition;
+    int uLightIntensity;
 
-// Texturas
-unsigned int colorTexId;
-unsigned int specularTexId;
-unsigned int emiTexId;
-unsigned int normalTexId;
+    void destroy(){
+        glDetachShader(program, vshader);
+        glDetachShader(program, fshader);
+        glDeleteShader(vshader);
+        glDeleteShader(fshader);
+        glDeleteProgram(program);
+    }
+};
+ProgramPack disney;
+ProgramPack blinnPhong;
 
-// Texturas Uniform
-int uColorTex;
-int uSpecularTex;
-int uEmiTex;
-int uNormalTex;
+struct MeshObject{
+    int N_VERTEX;
+    int N_FACES;
 
-// Variables Uniform
-int uModelViewMat;
-int uModelViewProjMat;
-int uNormalMat;
-int uLightPosition;
-int uLightIntensity;
+    // VAO
+    unsigned int vao;
 
-// Atributos
-int inPos;
-int inColor;
-int inNormal;
-int inTexCoord;
-int inTangent;
+    // VBOs que forman parte del objeto
+    unsigned int posVBO;
+    unsigned int colorVBO;
+    unsigned int normalVBO;
+    unsigned int texCoordVBO;
+    unsigned int tangentVBO;
+    unsigned int triangleIndexVBO;
+
+    // Texturas
+    unsigned int colorTexId;
+    unsigned int specularTexId;
+    unsigned int emiTexId;
+    unsigned int normalTexId;
+
+    // Atributos
+    int inPos;
+    int inColor;
+    int inNormal;
+    int inTexCoord;
+    int inTangent;
+
+    void destroy(){
+        glDeleteBuffers(1, &posVBO);
+        glDeleteBuffers(1, &colorVBO);
+        glDeleteBuffers(1, &normalVBO);
+        glDeleteBuffers(1, &texCoordVBO);
+        glDeleteBuffers(1, &tangentVBO);
+        glDeleteBuffers(1, &triangleIndexVBO);
+        glDeleteVertexArrays(1, &vao);
+
+        glDeleteTextures(1, &colorTexId);
+        glDeleteTextures(1, &specularTexId);
+        glDeleteTextures(1, &emiTexId);
+        glDeleteTextures(1, &normalTexId);
+    };
+};
+MeshObject meshCube;
+
 
 //////////////////////////////////////////////////////////////
 // Auxiliar Functions
@@ -106,8 +151,12 @@ void mouseMoveFunc(GLFWwindow *window, double xpos, double ypos);
 // Initialization and destruction functions
 void initContext(int argc, char **argv);
 void initOGL();
-void initShader(const char *vname, const char *fname);
-void initObj();
+void initProgramPack(ProgramPack& pack, const char *vname, const char *fname);
+void initMesh(MeshObject& mesh, const int N_VERTEX, const int N_FACES,
+    const float vPos[], const float vColor[], const float vNormal[],
+    const float vTexCoor[], const float vTang[], const unsigned int faces[],
+    std::string color, std::string spec, std::string emissive, std::string normal
+);
 void destroy();
 
 // Runtime funcs
@@ -133,10 +182,20 @@ int main(int argc, char **argv) {
 
   initContext(argc, argv);
   initOGL();
+
   std::string vertexShader = std::string(SHADERS_PATH) + "/disney2012.vert";
   std::string fragmentShader = std::string(SHADERS_PATH) + "/disney2012.frag";
-  initShader(vertexShader.c_str(), fragmentShader.c_str());
-  initObj();
+  initProgramPack(disney, vertexShader.c_str(), fragmentShader.c_str());
+  vertexShader = std::string(SHADERS_PATH) + "/blinn-phong.vert";
+  fragmentShader = std::string(SHADERS_PATH) + "/blinn-phong.frag";
+  initProgramPack(blinnPhong, vertexShader.c_str(), fragmentShader.c_str());
+
+  initMesh(meshCube, cubeNVertex, cubeNTriangleIndex, cubeVertexPos, cubeVertexColor,
+      cubeVertexNormal, cubeVertexTexCoord, cubeVertexTangent, cubeTriangleIndex,
+      "color2.png", "specMap.png", "emissive.png", "normal.png");
+
+  cube1.mesh = &meshCube;
+  cube2.mesh = &meshCube;
 
   while (!glfwWindowShouldClose(window)) {
     idleFunc();
@@ -203,143 +262,92 @@ void initOGL() {
   setViewMat();
 }
 void destroy() {
-  if (inPos != -1)
-    glDeleteBuffers(1, &posVBO);
-  if (inColor != -1)
-    glDeleteBuffers(1, &colorVBO);
-  if (inNormal != -1)
-    glDeleteBuffers(1, &normalVBO);
-  if (inTexCoord != -1)
-    glDeleteBuffers(1, &texCoordVBO);
-  if (inTangent != -1)
-    glDeleteBuffers(1, &tangentVBO);
-  glDeleteBuffers(1, &triangleIndexVBO);
-  glDeleteVertexArrays(1, &vao);
+  meshCube.destroy();
 
-  glDeleteTextures(1, &colorTexId);
-  glDeleteTextures(1, &specularTexId);
-  glDeleteTextures(1, &emiTexId);
-  glDeleteTextures(1, &normalTexId);
-
-  glDetachShader(program, vshader);
-  glDetachShader(program, fshader);
-  glDeleteShader(vshader);
-  glDeleteShader(fshader);
-  glDeleteProgram(program);
+  disney.destroy();
+  blinnPhong.destroy();
 
   glfwDestroyWindow(window);
   glfwTerminate();
 }
-void initShader(const char *vname, const char *fname) {
-  vshader = loadShader(vname, GL_VERTEX_SHADER);
-  fshader = loadShader(fname, GL_FRAGMENT_SHADER);
+void initProgramPack(ProgramPack& pack, const char *vname, const char *fname) {
+  pack.vshader = loadShader(vname, GL_VERTEX_SHADER);
+  pack.fshader = loadShader(fname, GL_FRAGMENT_SHADER);
 
-  program = glCreateProgram();
+  pack.program = glCreateProgram();
 
-  glAttachShader(program, vshader);
-  glAttachShader(program, fshader);
-  glLinkProgram(program);
+  glAttachShader(pack.program, pack.vshader);
+  glAttachShader(pack.program, pack.fshader);
+  glLinkProgram(pack.program);
 
   int linked;
-  glGetProgramiv(program, GL_LINK_STATUS, &linked);
+  glGetProgramiv(pack.program, GL_LINK_STATUS, &linked);
   if (!linked) {
     // Calculamos una cadena de error
     GLint logLen;
-    glGetProgramiv(program, GL_INFO_LOG_LENGTH, &logLen);
+    glGetProgramiv(pack.program, GL_INFO_LOG_LENGTH, &logLen);
     char *logString = new char[logLen];
-    glGetProgramInfoLog(program, logLen, NULL, logString);
+    glGetProgramInfoLog(pack.program, logLen, NULL, logString);
     std::cout << "Error: " << logString << std::endl;
     delete[] logString;
-    glDeleteProgram(program);
-    program = 0;
+    glDeleteProgram(pack.program);
+    pack.program = 0;
     exit(-1);
   }
 
-  // Attributes
-  glBindAttribLocation(program, 0, "inPos");
-  glBindAttribLocation(program, 1, "inColor");
-  glBindAttribLocation(program, 2, "inNormal");
-  glBindAttribLocation(program, 3, "inTexCoord");
-  glBindAttribLocation(program, 4, "inTangent");
-  inPos = glGetAttribLocation(program, "inPos");
-  inColor = glGetAttribLocation(program, "inColor");
-  inNormal = glGetAttribLocation(program, "inNormal");
-  inTexCoord = glGetAttribLocation(program, "inTexCoord");
-  inTangent = glGetAttribLocation(program, "inTangent");
-
   // Uniforms
-  uNormalMat = glGetUniformLocation(program, "normal");
-  uModelViewMat = glGetUniformLocation(program, "modelView");
-  uModelViewProjMat = glGetUniformLocation(program, "modelViewProj");
-  uLightPosition = glGetUniformLocation(program, "lightPosition");
-  uLightIntensity = glGetUniformLocation(program, "lightIntensity");
+  pack.uNormalMat = glGetUniformLocation(pack.program, "normal");
+  pack.uModelViewMat = glGetUniformLocation(pack.program, "modelView");
+  pack.uModelViewProjMat = glGetUniformLocation(pack.program, "modelViewProj");
+  pack.uLightPosition = glGetUniformLocation(pack.program, "lightPosition");
+  pack.uLightIntensity = glGetUniformLocation(pack.program, "lightIntensity");
 
-  uColorTex = glGetUniformLocation(program, "colorTex");
-  uSpecularTex = glGetUniformLocation(program, "specularTex");
-  uEmiTex = glGetUniformLocation(program, "emiTex");
-  uNormalTex = glGetUniformLocation(program, "normalTex");
+  pack.uColorTex = glGetUniformLocation(pack.program, "colorTex");
+  pack.uSpecularTex = glGetUniformLocation(pack.program, "specularTex");
+  pack.uEmiTex = glGetUniformLocation(pack.program, "emiTex");
+  pack.uNormalTex = glGetUniformLocation(pack.program, "normalTex");
 }
-void initObj() {
-  glGenVertexArrays(1, &vao);
-  glBindVertexArray(vao);
+void initMesh(MeshObject& mesh, const int N_VERTEX, const int N_FACES,
+    const float vPos[], const float vColor[], const float vNormal[],
+    const float vTexCoor[], const float vTang[], const unsigned int faces[],
+    std::string color, std::string spec, std::string emissive, std::string normal
+){
+    mesh.N_VERTEX = N_VERTEX;
+    mesh.N_FACES = N_FACES;
 
-  if (inPos != -1) {
-    glGenBuffers(1, &posVBO);
-    glBindBuffer(GL_ARRAY_BUFFER, posVBO);
-    glBufferData(GL_ARRAY_BUFFER, cubeNVertex * sizeof(float) * 3,
-                 cubeVertexPos, GL_STATIC_DRAW);
-    glVertexAttribPointer(inPos, 3, GL_FLOAT, GL_FALSE, 0, 0);
-    glEnableVertexAttribArray(inPos);
-  }
-  if (inColor != -1) {
-    glGenBuffers(1, &colorVBO);
-    glBindBuffer(GL_ARRAY_BUFFER, colorVBO);
-    glBufferData(GL_ARRAY_BUFFER, cubeNVertex * sizeof(float) * 3,
-                 cubeVertexColor, GL_STATIC_DRAW);
-    glVertexAttribPointer(inColor, 3, GL_FLOAT, GL_FALSE, 0, 0);
-    glEnableVertexAttribArray(inColor);
-  }
-  if (inNormal != -1) {
-    glGenBuffers(1, &normalVBO);
-    glBindBuffer(GL_ARRAY_BUFFER, normalVBO);
-    glBufferData(GL_ARRAY_BUFFER, cubeNVertex * sizeof(float) * 3,
-                 cubeVertexNormal, GL_STATIC_DRAW);
-    glVertexAttribPointer(inNormal, 3, GL_FLOAT, GL_FALSE, 0, 0);
-    glEnableVertexAttribArray(inNormal);
-  }
-  if (inTexCoord != -1) {
-    glGenBuffers(1, &texCoordVBO);
-    glBindBuffer(GL_ARRAY_BUFFER, texCoordVBO);
-    glBufferData(GL_ARRAY_BUFFER, cubeNVertex * sizeof(float) * 2,
-                 cubeVertexTexCoord, GL_STATIC_DRAW);
-    glVertexAttribPointer(inTexCoord, 2, GL_FLOAT, GL_FALSE, 0, 0);
-    glEnableVertexAttribArray(inTexCoord);
-  }
-  if (inTangent != -1) {
-    glGenBuffers(1, &tangentVBO);
-    glBindBuffer(GL_ARRAY_BUFFER, tangentVBO);
-    glBufferData(GL_ARRAY_BUFFER, cubeNVertex * sizeof(float) * 3,
-                 cubeVertexTangent, GL_STATIC_DRAW);
-    glVertexAttribPointer(inTangent, 3, GL_FLOAT, GL_FALSE, 0, 0);
-    glEnableVertexAttribArray(inTangent);
-  }
+    glGenVertexArrays(1, &mesh.vao);
+    glBindVertexArray(mesh.vao);
 
-  glGenBuffers(1, &triangleIndexVBO);
-  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, triangleIndexVBO);
-  glBufferData(GL_ELEMENT_ARRAY_BUFFER,
-               cubeNTriangleIndex * sizeof(unsigned int) * 3, cubeTriangleIndex,
-               GL_STATIC_DRAW);
+    auto createVertexBuffer = [&](unsigned int& buffer, int size, int attrIndex, const float data[]){
+        glGenBuffers(1, &buffer);
+        glBindBuffer(GL_ARRAY_BUFFER, buffer);
+        glBufferData(GL_ARRAY_BUFFER, N_VERTEX * sizeof(float) * size,
+                    data, GL_STATIC_DRAW);
+        glVertexAttribPointer(attrIndex, size, GL_FLOAT, GL_FALSE, 0, (void*)0);
+        glEnableVertexAttribArray(attrIndex);
+    };
 
-  model = glm::mat4(1.0f);
+    createVertexBuffer(mesh.posVBO,3,0,vPos);
+    createVertexBuffer(mesh.colorVBO,3,1,vColor);
+    createVertexBuffer(mesh.normalVBO,3,2,vNormal);
+    createVertexBuffer(mesh.texCoordVBO,2,3,vTexCoor);
+    createVertexBuffer(mesh.tangentVBO,3,4,vTang);
 
-  std::string cPath = std::string(TEXTURES_PATH) + "/color2.png";
-  std::string sPath = std::string(TEXTURES_PATH) + "/specMap.png";
-  std::string ePath = std::string(TEXTURES_PATH) + "/emissive.png";
-  std::string nPath = std::string(TEXTURES_PATH) + "/normal.png";
-  colorTexId = loadTex(cPath.c_str());
-  specularTexId = loadTex(sPath.c_str());
-  emiTexId = loadTex(ePath.c_str());
-  normalTexId = loadTex(nPath.c_str());
+    glGenBuffers(1, &mesh.triangleIndexVBO);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh.triangleIndexVBO);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER,
+                 N_FACES * sizeof(unsigned int) * 3, faces,
+                 GL_STATIC_DRAW);
+
+    std::string cPath = std::string(TEXTURES_PATH) + "/"+ color;
+    std::string sPath = std::string(TEXTURES_PATH) + "/"+ spec;
+    std::string ePath = std::string(TEXTURES_PATH) + "/"+ emissive;
+    std::string nPath = std::string(TEXTURES_PATH) + "/"+ normal;
+    mesh.colorTexId = loadTex(cPath.c_str());
+    mesh.specularTexId = loadTex(sPath.c_str());
+    mesh.emiTexId = loadTex(ePath.c_str());
+    mesh.normalTexId = loadTex(nPath.c_str());
+
 }
 
 GLuint loadShader(const char *fileName, GLenum type) {
@@ -397,58 +405,68 @@ unsigned int loadTex(const char *fileName) {
   return texId;
 }
 
+void drawObj(Object& obj, ProgramPack& pack){
+    glUseProgram(pack.program);
+
+    // Texturas
+    if (pack.uColorTex != -1) {
+      glActiveTexture(GL_TEXTURE0);
+      glBindTexture(GL_TEXTURE_2D, obj.mesh->colorTexId);
+      glUniform1i(pack.uColorTex, 0);
+    }
+    if (pack.uSpecularTex != -1) {
+      glActiveTexture(GL_TEXTURE0 + 1);
+      glBindTexture(GL_TEXTURE_2D, obj.mesh->specularTexId);
+      glUniform1i(pack.uSpecularTex, 1);
+    }
+    if (pack.uEmiTex != -1) {
+      glActiveTexture(GL_TEXTURE0 + 2);
+      glBindTexture(GL_TEXTURE_2D, obj.mesh->emiTexId);
+      glUniform1i(pack.uEmiTex, 2);
+    }
+    if (pack.uNormalTex != -1) {
+      glActiveTexture(GL_TEXTURE0 + 3);
+      glBindTexture(GL_TEXTURE_2D, obj.mesh->normalTexId);
+      glUniform1i(pack.uNormalTex, 3);
+    }
+
+    glm::mat4 modelView = view * obj.model;
+    glm::mat4 modelViewProj = proj * view * obj.model;
+    glm::mat4 normal = glm::transpose(glm::inverse(modelView));
+    if (pack.uModelViewMat != -1)
+      glUniformMatrix4fv(pack.uModelViewMat, 1, GL_FALSE, &(modelView[0][0]));
+    if (pack.uModelViewProjMat != -1)
+      glUniformMatrix4fv(pack.uModelViewProjMat, 1, GL_FALSE, &(modelViewProj[0][0]));
+    if (pack.uNormalMat != -1)
+      glUniformMatrix4fv(pack.uNormalMat, 1, GL_FALSE, &(normal[0][0]));
+    if (pack.uLightPosition != -1) {
+      glm::vec3 light_pos_transformed = view * glm::vec4(light_pos, 1.0);
+      glUniform3f(pack.uLightPosition, light_pos_transformed.x,
+                  light_pos_transformed.y, light_pos_transformed.z);
+    }
+    if (pack.uLightIntensity != -1)
+      glUniform1f(pack.uLightIntensity, light_intensity);
+
+    glBindVertexArray(obj.mesh->vao);
+    glDrawElements(GL_TRIANGLES, obj.mesh->N_FACES * 3, GL_UNSIGNED_INT,
+                   (void *)0);
+}
+
 void renderFunc() {
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-  glUseProgram(program);
-
-  // Texturas
-  if (uColorTex != -1) {
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, colorTexId);
-    glUniform1i(uColorTex, 0);
-  }
-  if (uSpecularTex != -1) {
-    glActiveTexture(GL_TEXTURE0 + 1);
-    glBindTexture(GL_TEXTURE_2D, specularTexId);
-    glUniform1i(uSpecularTex, 1);
-  }
-  if (uEmiTex != -1) {
-    glActiveTexture(GL_TEXTURE0 + 2);
-    glBindTexture(GL_TEXTURE_2D, emiTexId);
-    glUniform1i(uEmiTex, 2);
-  }
-  if (uNormalTex != -1) {
-    glActiveTexture(GL_TEXTURE0 + 3);
-    glBindTexture(GL_TEXTURE_2D, normalTexId);
-    glUniform1i(uNormalTex, 3);
-  }
-
-  glm::mat4 modelView = view * model;
-  glm::mat4 modelViewProj = proj * view * model;
-  glm::mat4 normal = glm::transpose(glm::inverse(modelView));
-  if (uModelViewMat != -1)
-    glUniformMatrix4fv(uModelViewMat, 1, GL_FALSE, &(modelView[0][0]));
-  if (uModelViewProjMat != -1)
-    glUniformMatrix4fv(uModelViewProjMat, 1, GL_FALSE, &(modelViewProj[0][0]));
-  if (uNormalMat != -1)
-    glUniformMatrix4fv(uNormalMat, 1, GL_FALSE, &(normal[0][0]));
-  if (uLightPosition != -1) {
-    glm::vec3 light_pos_transformed = view * glm::vec4(light_pos, 1.0);
-    glUniform3f(uLightPosition, light_pos_transformed.x,
-                light_pos_transformed.y, light_pos_transformed.z);
-  }
-  if (uLightIntensity != -1)
-    glUniform1f(uLightIntensity, light_intensity);
-
-  glBindVertexArray(vao);
-  glDrawElements(GL_TRIANGLES, cubeNTriangleIndex * 3, GL_UNSIGNED_INT,
-                 (void *)0);
+  drawObj(cube1,disney);
+  drawObj(cube2,blinnPhong);
 }
 void idleFunc() {
-  model = glm::mat4(1.0f);
-  static float angle = 0.0f;
-  angle = (angle > 3.141592f * 2.0f) ? 0 : angle + 0.01f;
-  model = glm::rotate(model, angle, glm::vec3(1.0f, 1.0f, 0.0f));
+    cube1.model = glm::mat4(1.0f);
+    static float angle = 0.0f;
+    angle = (angle > 3.141592f * 2.0f) ? 0 : angle + 0.01f;
+    cube1.model = glm::rotate(cube1.model, angle, glm::vec3(1.0f, 1.0f, 0.0f));
+
+    cube2.model = glm::mat4(1.0f);
+    cube2.model = glm::rotate(cube2.model, angle, glm::vec3(0.0f, 1.0f, 0.0f));
+    cube2.model = glm::translate(cube2.model, glm::vec3(5,0,0));
+    cube2.model = glm::rotate(cube2.model, 2.0f*angle, glm::vec3(0,1,0));
 }
 void resizeFunc(GLFWwindow *w, int width, int height) {
   glViewport(0, 0, width, height);
