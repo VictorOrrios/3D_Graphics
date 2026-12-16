@@ -21,7 +21,7 @@
 //////////////////////////////////////////////////////////////
 
 // Window
-const uint MSAA_SAMPLES = 16;
+const uint MSAA_SAMPLES = 0;
 GLFWwindow *window = NULL;
 int window_width = 500;
 int window_height = 500;
@@ -494,6 +494,8 @@ void idleFunc() {
   static float angle = 0.0f;
   angle = (angle > 3.141592f * 2.0f) ? 0 : angle + 0.01f;
   cube1.model = glm::rotate(cube1.model, angle, glm::vec3(1.0f, 1.0f, 0.0f));
+  //cube1.model = glm::scale(cube1.model, glm::vec3(50.0f));
+  //cube1.model = glm::translate(cube1.model, glm::vec3(0.0f, -1.03, 0.2f));
 
   cube2.model = glm::mat4(1.0f);
   cube2.model = glm::rotate(cube2.model, angle, glm::vec3(0.0f, 1.0f, 0.0f));
