@@ -3,6 +3,7 @@
 #include <IGL/auxiliar.h>
 
 #include <glad/gl.h>
+#include <vector>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
@@ -23,6 +24,8 @@
 
 // Window
 GLFWwindow *window = NULL;
+int window_width = 500;
+int window_height = 500;
 
 // Matrices
 glm::mat4 proj = glm::mat4(1.0f);
@@ -32,7 +35,58 @@ glm::mat4 model = glm::mat4(1.0f);
 //////////////////////////////////////////////////////////////
 // Variables to access OpenGL Objects
 //////////////////////////////////////////////////////////////
+const int MSAA_SAMPLES = 8;
 float angle = 0.0f;
+
+enum PPEfect {
+  NONE = 0,
+  CONVOLUTION,
+  TONEMAPING,
+};
+
+struct PPProgram {
+  unsigned int vshader;
+  unsigned int fshader;
+  unsigned int program;
+  unsigned int inPosPP;
+  unsigned int uColorTexPP;
+  unsigned int uDepthTexPP;
+  void destroy() {
+    glDetachShader(program, vshader);
+    glDetachShader(program, fshader);
+    glDeleteShader(vshader);
+    glDeleteShader(fshader);
+    glDeleteProgram(program);
+  }
+};
+
+struct RenderFBO {
+  unsigned int renderFBO;
+  unsigned int colorBuffTexId;
+  unsigned int depthBuffTexId;
+  void destroy() {
+    glDeleteFramebuffers(1, &renderFBO);
+    glDeleteTextures(1, &colorBuffTexId);
+    glDeleteTextures(1, &depthBuffTexId);
+  }
+};
+struct FBO {
+  unsigned int fbo;
+  unsigned int colorBuffTexId;
+  void destroy() {
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &colorBuffTexId);
+  }
+};
+
+// Postprocessing
+PPProgram tonemapping;
+PPProgram convolution;
+
+RenderFBO renderTargetMSAA, renderTargetNormal;
+std::vector<FBO> ppFBOs(3);
+std::vector<PPEfect> ppPipeline(9, PPEfect::NONE);
+int currentFBO = 0;
 
 // VAO
 unsigned int vao;
@@ -55,10 +109,6 @@ unsigned int vshader;
 unsigned int fshader;
 unsigned int program;
 
-unsigned int postProcessVShader;
-unsigned int postProcessFShader;
-unsigned int postProcessProgram;
-
 // Uniform matrix ID variables
 int uModelViewMat;
 int uModelViewProjMat;
@@ -68,21 +118,12 @@ int uNormalMat;
 int uColorTex;
 int uSpecularTex;
 int uEmiTex;
-unsigned int uColorTexPP;
-unsigned int uVertexTexPP;
-
-// FBO
-unsigned int fbo;
-unsigned int colorBuffTexId;
-unsigned int depthBuffTexId;
-unsigned int vertexBuffTexId;
 
 // Attributes
 int inPos;
 int inColor;
 int inNormal;
 int inTexCoord;
-int inPosPP;
 
 //////////////////////////////////////////////////////////////
 // Auxiliar functions
@@ -94,7 +135,9 @@ int inPosPP;
 void renderFunc();
 void idleFunc();
 void resizeFunc(GLFWwindow *w, int width, int height);
-void resizeFBO(unsigned int w, unsigned int h);
+void resizeRenderFBOs(unsigned int w, unsigned int h);
+void resizePPFBOs(unsigned int w, unsigned int h);
+void blitFBO(const int source, const int destination);
 void keyboardFunc(GLFWwindow *w, unsigned int codepoint);
 void mouseFunc(GLFWwindow *w, int button, int action, int mods);
 
@@ -104,10 +147,13 @@ void renderCube();
 void initContext(int argc, char **argv);
 void initOGL();
 void initShaderFw(const char *vname, const char *fname);
-void initShaderPostprocessing(const char *vname, const char *fname);
+void initShaderPostprocessing(PPProgram &ppp, const char *vname,
+                              const char *fname);
 void initObj();
 void initPlane();
-void initFBO();
+void initRenderFBO(RenderFBO &fbo);
+void initFBO(FBO &fbo);
+void initPPFBO();
 void destroy();
 
 // Load the specified shader & return shader ID
@@ -135,23 +181,29 @@ int main(int argc, char **argv) {
 
   initContext(argc, argv);
   initOGL();
-  std::string vertexShader = std::string(SHADERS_PATH) + "/fwRendering.v1.vert";
+  std::string vertexShader = std::string(SHADERS_PATH) + "/fwRendering.v2.vert";
   std::string fragmentShader =
-      std::string(SHADERS_PATH) + "/fwRendering.v1.frag";
+      std::string(SHADERS_PATH) + "/fwRendering.v2.frag";
   initShaderFw(vertexShader.c_str(), fragmentShader.c_str());
 
   std::string vertexShaderPP =
-      std::string(SHADERS_PATH) + "/postProcessing.v1.vert";
+      std::string(SHADERS_PATH) + "/postProcessing.v2.vert";
   std::string fragmentShaderPP =
-      std::string(SHADERS_PATH) + "/postProcessing.v1.frag";
-  initShaderPostprocessing(vertexShaderPP.c_str(), fragmentShaderPP.c_str());
+      std::string(SHADERS_PATH) + "/postProcessing.v2.frag";
+  initShaderPostprocessing(convolution, vertexShaderPP.c_str(),
+                           fragmentShaderPP.c_str());
 
   initObj();
 
   // Init PostProcessing
   initPlane();
-  initFBO();
-  resizeFBO(SCREEN_SIZE);
+  initRenderFBO(renderTargetMSAA);
+  initRenderFBO(renderTargetNormal);
+  for (auto &fbo : ppFBOs)
+    initFBO(fbo);
+
+  resizeRenderFBOs(SCREEN_SIZE);
+  resizePPFBOs(SCREEN_SIZE);
 
   // GLFW has no glutMainLoop: the render loop is explicit
   while (!glfwWindowShouldClose(window)) {
@@ -234,16 +286,12 @@ void initOGL() {
 void destroy() {
   glDetachShader(program, vshader);
   glDetachShader(program, fshader);
-  glDetachShader(postProcessProgram, postProcessVShader);
-  glDetachShader(postProcessProgram, postProcessFShader);
-
   glDeleteShader(vshader);
   glDeleteShader(fshader);
-  glDeleteShader(postProcessVShader);
-  glDeleteShader(postProcessFShader);
-
   glDeleteProgram(program);
-  glDeleteProgram(postProcessProgram);
+
+  tonemapping.destroy();
+  convolution.destroy();
 
   if (inPos != -1)
     glDeleteBuffers(1, &posVBO);
@@ -263,10 +311,10 @@ void destroy() {
   glDeleteTextures(1, &specularTexId);
   glDeleteTextures(1, &emiTexId);
 
-  glDeleteFramebuffers(1, &fbo);
-  glDeleteTextures(1, &colorBuffTexId);
-  glDeleteTextures(1, &depthBuffTexId);
-  glDeleteTextures(1, &vertexBuffTexId);
+  renderTargetMSAA.destroy();
+  renderTargetNormal.destroy();
+  for (auto &fbo : ppFBOs)
+    fbo.destroy();
 
   glfwDestroyWindow(window);
   glfwTerminate();
@@ -318,38 +366,39 @@ void initShaderFw(const char *vname, const char *fname) {
   inTexCoord = glGetAttribLocation(program, "inTexCoord");
 }
 
-void initShaderPostprocessing(const char *vname, const char *fname) {
+void initShaderPostprocessing(PPProgram &ppp, const char *vname,
+                              const char *fname) {
 
-  postProcessVShader = loadShader(vname, GL_VERTEX_SHADER);
-  postProcessFShader = loadShader(fname, GL_FRAGMENT_SHADER);
-  postProcessProgram = glCreateProgram();
+  ppp.vshader = loadShader(vname, GL_VERTEX_SHADER);
+  ppp.fshader = loadShader(fname, GL_FRAGMENT_SHADER);
+  ppp.program = glCreateProgram();
 
-  glAttachShader(postProcessProgram, postProcessVShader);
-  glAttachShader(postProcessProgram, postProcessFShader);
+  glAttachShader(ppp.program, ppp.vshader);
+  glAttachShader(ppp.program, ppp.fshader);
 
-  glBindAttribLocation(postProcessProgram, 0, "inPos");
+  glBindAttribLocation(ppp.program, 0, "inPos");
 
-  glLinkProgram(postProcessProgram);
+  glLinkProgram(ppp.program);
   int linked;
-  glGetProgramiv(postProcessProgram, GL_LINK_STATUS, &linked);
+  glGetProgramiv(ppp.program, GL_LINK_STATUS, &linked);
   if (!linked) {
     // Calculamos una cadena de error
     GLint logLen;
-    glGetProgramiv(postProcessProgram, GL_INFO_LOG_LENGTH, &logLen);
+    glGetProgramiv(ppp.program, GL_INFO_LOG_LENGTH, &logLen);
 
     char *logString = new char[logLen];
-    glGetProgramInfoLog(postProcessProgram, logLen, NULL, logString);
+    glGetProgramInfoLog(ppp.program, logLen, NULL, logString);
     std::cout << "Error: " << logString << std::endl;
     delete[] logString;
 
-    glDeleteProgram(postProcessProgram);
-    postProcessProgram = 0;
+    glDeleteProgram(ppp.program);
+    ppp.program = 0;
     exit(-1);
   }
 
-  uColorTexPP = glGetUniformLocation(postProcessProgram, "colorTex");
-  inPosPP = glGetAttribLocation(postProcessProgram, "inPos");
-  uVertexTexPP = glGetUniformLocation(postProcessProgram, "vertexTex");
+  ppp.inPosPP = glGetAttribLocation(ppp.program, "inPos");
+  ppp.uColorTexPP = glGetUniformLocation(ppp.program, "colorTex");
+  ppp.uDepthTexPP = glGetUniformLocation(ppp.program, "depthTex");
 }
 
 void initObj() {
@@ -417,15 +466,18 @@ void initPlane() {
   glBufferData(GL_ARRAY_BUFFER, planeNVertex * sizeof(float) * 3,
                planeVertexPos, GL_STATIC_DRAW);
 
-  glVertexAttribPointer(inPosPP, 3, GL_FLOAT, GL_FALSE, 0, 0);
-  glEnableVertexAttribArray(inPosPP);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
+  glEnableVertexAttribArray(0);
 }
 
-void initFBO() {
-  glGenFramebuffers(1, &fbo);
-  glGenTextures(1, &colorBuffTexId);
-  glGenTextures(1, &depthBuffTexId);
-  glGenTextures(1, &vertexBuffTexId);
+void initRenderFBO(RenderFBO &fbo) {
+  glGenFramebuffers(1, &fbo.renderFBO);
+  glGenTextures(1, &fbo.colorBuffTexId);
+  glGenTextures(1, &fbo.depthBuffTexId);
+}
+void initFBO(FBO &fbo) {
+  glGenFramebuffers(1, &fbo.fbo);
+  glGenTextures(1, &fbo.colorBuffTexId);
 }
 
 GLuint loadShader(const char *fileName, GLenum type) {
@@ -487,8 +539,31 @@ unsigned int loadTex(const char *fileName) {
   return texId;
 }
 
+void usePPProgram(const PPProgram ppp, int outFBO, int colorTex) {
+  glBindFramebuffer(GL_FRAMEBUFFER, outFBO);
+  glUseProgram(ppp.program);
+
+  glDisable(GL_CULL_FACE);
+  glDisable(GL_DEPTH_TEST);
+
+  if (ppp.uColorTexPP != -1) {
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, colorTex);
+    glUniform1i(ppp.uColorTexPP, 0);
+  }
+
+  if (ppp.uDepthTexPP != -1) {
+    glActiveTexture(GL_TEXTURE0 + 1);
+    glBindTexture(GL_TEXTURE_2D, renderTargetNormal.depthBuffTexId);
+    glUniform1i(ppp.uDepthTexPP, 0);
+  }
+
+  glBindVertexArray(planeVAO);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
 void renderFunc() {
-  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glBindFramebuffer(GL_FRAMEBUFFER, renderTargetMSAA.renderFBO);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
   glUseProgram(program);
@@ -539,26 +614,33 @@ void renderFunc() {
     renderCube();
   }
 
-  glBindFramebuffer(GL_FRAMEBUFFER, 0);
-  glUseProgram(postProcessProgram);
+  blitFBO(renderTargetMSAA.renderFBO, renderTargetNormal.renderFBO);
 
-  glDisable(GL_CULL_FACE);
-  glDisable(GL_DEPTH_TEST);
+  blitFBO(renderTargetNormal.renderFBO, ppFBOs[currentFBO].fbo);
 
-  if (uColorTexPP != -1) {
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, colorBuffTexId);
-    glUniform1i(uColorTexPP, 0);
+  const int numFBO = ppFBOs.size();
+
+  ppPipeline[0] = PPEfect::CONVOLUTION;
+  ppPipeline[1] = PPEfect::CONVOLUTION;
+  ppPipeline[2] = PPEfect::CONVOLUTION;
+  ppPipeline[3] = PPEfect::CONVOLUTION;
+
+  for (int i = 0; i < ppPipeline.size(); i++) {
+    auto &efect = ppPipeline[i];
+    if (efect == PPEfect::NONE)
+      continue;
+
+    int current = currentFBO;
+    int next = (currentFBO + 1) % numFBO;
+
+    PPProgram &efect_program = convolution;
+    usePPProgram(efect_program, ppFBOs[next].fbo,
+                 ppFBOs[current].colorBuffTexId);
+
+    currentFBO = next;
   }
 
-  if (uVertexTexPP != -1) {
-    glActiveTexture(GL_TEXTURE0 + 1);
-    glBindTexture(GL_TEXTURE_2D, vertexBuffTexId);
-    glUniform1i(uVertexTexPP, 1);
-  }
-
-  glBindVertexArray(planeVAO);
-  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  blitFBO(ppFBOs[currentFBO].fbo, 0);
 
   glEnable(GL_CULL_FACE);
   glEnable(GL_DEPTH_TEST);
@@ -582,46 +664,99 @@ void renderCube() {
 }
 
 void resizeFunc(GLFWwindow *w, int width, int height) {
+  window_width = width;
+  window_height = height;
   glViewport(0, 0, width, height);
-  resizeFBO(width, height);
+  resizeRenderFBOs(width, height);
+  resizePPFBOs(width, height);
 }
 
-void resizeFBO(unsigned int w, unsigned int h) {
-  glBindTexture(GL_TEXTURE_2D, colorBuffTexId);
+void resizeRenderFBOs(unsigned int w, unsigned int h) {
+  glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, renderTargetMSAA.colorBuffTexId);
+  glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, MSAA_SAMPLES, GL_RGBA8, w,
+                          h, GL_TRUE);
+
+  glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, renderTargetMSAA.depthBuffTexId);
+  glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, MSAA_SAMPLES,
+                          GL_DEPTH_COMPONENT24, w, h, GL_TRUE);
+
+  glBindFramebuffer(GL_FRAMEBUFFER, renderTargetMSAA.renderFBO);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                         GL_TEXTURE_2D_MULTISAMPLE,
+                         renderTargetMSAA.colorBuffTexId, 0);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                         GL_TEXTURE_2D_MULTISAMPLE,
+                         renderTargetMSAA.depthBuffTexId, 0);
+
+  const GLenum buffs[] = {GL_COLOR_ATTACHMENT0};
+  glDrawBuffers(1, buffs);
+
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    std::cerr << "Error configurando el render FBO msaa" << std::endl;
+    exit(-1);
+  }
+
+  glBindTexture(GL_TEXTURE_2D, renderTargetNormal.colorBuffTexId);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_FLOAT, NULL);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
 
-  glBindTexture(GL_TEXTURE_2D, depthBuffTexId);
+  glBindTexture(GL_TEXTURE_2D, renderTargetNormal.depthBuffTexId);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, w, h, 0,
                GL_DEPTH_COMPONENT, GL_UNSIGNED_BYTE, NULL);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
-  glBindTexture(GL_TEXTURE_2D, vertexBuffTexId);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB32F, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-               0);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-
-  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glBindFramebuffer(GL_FRAMEBUFFER, renderTargetNormal.renderFBO);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                         colorBuffTexId, 0);
+                         renderTargetNormal.colorBuffTexId, 0);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
-                         depthBuffTexId, 0);
-  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D,
-                         vertexBuffTexId, 0);
+                         renderTargetNormal.depthBuffTexId, 0);
 
-  const GLenum buffs[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
-  glDrawBuffers(2, buffs);
+  glDrawBuffers(1, buffs);
   if (GL_FRAMEBUFFER_COMPLETE != glCheckFramebufferStatus(GL_FRAMEBUFFER)) {
-    std::cerr << "Error configurando el FBO" << std::endl;
+    std::cerr << "Error configurando el render FBO normal" << std::endl;
     exit(-1);
   }
 
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
+}
+
+void resizePPFBOs(unsigned int w, unsigned int h) {
+  for (auto &fbo : ppFBOs) {
+    glBindTexture(GL_TEXTURE_2D, fbo.colorBuffTexId);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_FLOAT, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo.fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                           fbo.colorBuffTexId, 0);
+
+    const GLenum buffs[1] = {GL_COLOR_ATTACHMENT0};
+    glDrawBuffers(1, buffs);
+    if (GL_FRAMEBUFFER_COMPLETE != glCheckFramebufferStatus(GL_FRAMEBUFFER)) {
+      std::cerr << "Error configurando el postprocesing FBO normal"
+                << std::endl;
+      exit(-1);
+    }
+  }
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
+}
+
+void blitFBO(const int source, const int destination) {
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, destination);
+
+  glBlitFramebuffer(0, 0, window_width, window_height, 0, 0, window_width,
+                    window_height, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT,
+                    GL_NEAREST);
 }
 
 void idleFunc() { angle = (angle > PI * 2.0f) ? 0 : angle + 0.02f; }
