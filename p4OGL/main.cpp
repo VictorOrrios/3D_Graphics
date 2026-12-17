@@ -3,6 +3,8 @@
 #include <IGL/auxiliar.h>
 
 #include <glad/gl.h>
+#include <map>
+#include <string>
 #include <vector>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -35,14 +37,9 @@ glm::mat4 model = glm::mat4(1.0f);
 //////////////////////////////////////////////////////////////
 // Variables to access OpenGL Objects
 //////////////////////////////////////////////////////////////
-const int MSAA_SAMPLES = 8;
-float angle = 0.0f;
-
-enum PPEfect {
-  NONE = 0,
-  CONVOLUTION,
-  TONEMAPING,
-};
+enum PPEfect { NONE = 0, CONVOLUTION, TONEMAPING, DOF, _SIZE };
+const std::string PPEfectName[] = {"None", "Convolution", "Tone mapping",
+                                   "Depth of field"};
 
 struct PPProgram {
   unsigned int vshader;
@@ -78,15 +75,36 @@ struct FBO {
     glDeleteTextures(1, &colorBuffTexId);
   }
 };
+struct ConvMask {
+  std::string name;
+  int size;
+  std::vector<float> mask;
+  std::vector<glm::vec2> texId;
+};
+
+const int MSAA_SAMPLES = 8;
+const int MAX_MASK_SIZE = 121;
+float angle = 0.0f;
 
 // Postprocessing
 PPProgram tonemapping;
 PPProgram convolution;
+PPProgram dof;
+
+unsigned int uFocalDistance;
+unsigned int uMaskSize;
+unsigned int uTexIdx;
+unsigned int uMask;
+std::vector<ConvMask> convMask;
 
 RenderFBO renderTargetMSAA, renderTargetNormal;
 std::vector<FBO> ppFBOs(3);
 std::vector<PPEfect> ppPipeline(9, PPEfect::NONE);
+std::vector<int> ppPipelinParam1(9, 0);
+std::vector<float> ppPipelinParam2(9, 0.0);
 int currentFBO = 0;
+
+float motionBlurParam = 1.0;
 
 // VAO
 unsigned int vao;
@@ -153,7 +171,7 @@ void initObj();
 void initPlane();
 void initRenderFBO(RenderFBO &fbo);
 void initFBO(FBO &fbo);
-void initPPFBO();
+void initConvolutionMasks();
 void destroy();
 
 // Load the specified shader & return shader ID
@@ -179,6 +197,7 @@ int main(int argc, char **argv) {
   std::locale::global(std::locale("spanish")); // Spanish accents
 #endif
 
+  initConvolutionMasks();
   initContext(argc, argv);
   initOGL();
   std::string vertexShader = std::string(SHADERS_PATH) + "/fwRendering.v2.vert";
@@ -191,6 +210,8 @@ int main(int argc, char **argv) {
   std::string fragmentShaderPP =
       std::string(SHADERS_PATH) + "/postProcessing.v2.frag";
   initShaderPostprocessing(convolution, vertexShaderPP.c_str(),
+                           fragmentShaderPP.c_str());
+  initShaderPostprocessing(dof, vertexShaderPP.c_str(),
                            fragmentShaderPP.c_str());
 
   initObj();
@@ -399,6 +420,19 @@ void initShaderPostprocessing(PPProgram &ppp, const char *vname,
   ppp.inPosPP = glGetAttribLocation(ppp.program, "inPos");
   ppp.uColorTexPP = glGetUniformLocation(ppp.program, "colorTex");
   ppp.uDepthTexPP = glGetUniformLocation(ppp.program, "depthTex");
+
+  auto uLoc = glGetUniformLocation(ppp.program, "focalDistance");
+  if (uLoc != -1)
+    uFocalDistance = uLoc;
+  uLoc = glGetUniformLocation(ppp.program, "maskSize");
+  if (uLoc != -1)
+    uMaskSize = uLoc;
+  uLoc = glGetUniformLocation(ppp.program, "texIdx");
+  if (uLoc != -1)
+    uTexIdx = uLoc;
+  uLoc = glGetUniformLocation(ppp.program, "mask");
+  if (uLoc != -1)
+    uMask = uLoc;
 }
 
 void initObj() {
@@ -480,6 +514,178 @@ void initFBO(FBO &fbo) {
   glGenTextures(1, &fbo.colorBuffTexId);
 }
 
+void initConvolutionMasks() {
+  auto createMask =
+      [&](const std::string &name, int width, int height,
+          const std::function<float(glm::vec2, int, int, int)> &weightFunction,
+          bool normalize = true) {
+        ConvMask m;
+        m.name = name;
+        m.size = width * height;
+
+        m.mask.resize(m.size);
+        m.texId.resize(m.size);
+
+        const int rx = width / 2;
+        const int ry = height / 2;
+
+        float sum = 0.0f;
+        int index = 0;
+
+        for (int y = 0; y < height; ++y) {
+          for (int x = 0; x < width; ++x) {
+            glm::vec2 offset(static_cast<float>(x - rx),
+                             static_cast<float>(y - ry));
+
+            float weight = weightFunction(offset, x, y, index);
+
+            m.mask[index] = weight;
+            m.texId[index] = offset;
+
+            sum += weight;
+            ++index;
+          }
+        }
+
+        if (normalize && std::abs(sum) > 0.000001f) {
+          for (int i = 0; i < m.size; ++i)
+            m.mask[i] /= sum;
+        }
+
+        convMask.push_back(std::move(m));
+      };
+
+  // Identity
+  createMask("Identity", 1, 1, [](glm::vec2 p, int x, int y, int index) {
+    return (p.x == 0.0f && p.y == 0.0f) ? 1.0f : 0.0f;
+  });
+
+  // =====================================================
+  // BLUR FILTERS
+  // =====================================================
+
+  auto gaussLamda = [](glm::vec2 p, int x, int y, int index) {
+    float sigma = 1.0f;
+    float d2 = p.x * p.x + p.y * p.y;
+    return std::exp(-d2 / (2.0f * sigma * sigma));
+  };
+
+  auto boxLambda = [](glm::vec2 p, int x, int y, int index) { return 1.0; };
+
+  // =====================================================
+  // BLURS
+  // =====================================================
+
+  for (int i = 3; i < 12; i += 2)
+    createMask("Gaussian Blur " + std::to_string(i) + "x" + std::to_string(i),
+               i, i, gaussLamda);
+
+  for (int i = 3; i < 12; i += 2)
+    createMask("Box Blur " + std::to_string(i) + "x" + std::to_string(i), i, i,
+               boxLambda);
+
+  createMask("Horizontal 11x11", 11, 11,
+             [](glm::vec2 p, int x, int y, int index) {
+               return p.y == 0.0f ? 1.0f : 0.0f;
+             });
+
+  createMask("Vertical 11x11", 11, 11,
+             [](glm::vec2 p, int x, int y, int index) {
+               return p.x == 0.0f ? 1.0f : 0.0f;
+             });
+
+  createMask("Diagonal 11x11", 11, 11,
+             [](glm::vec2 p, int x, int y, int index) {
+               return std::abs(p.x - p.y) < 0.5f ? 1.0f : 0.0f;
+             });
+
+  // =====================================================
+  // Sharpen
+  // =====================================================
+
+  createMask(
+      "Sharpen", 3, 3,
+      [](glm::vec2 p, int x, int y, int index) {
+        if (p.x == 0.0f && p.y == 0.0f)
+          return 5.0f;
+
+        if (std::abs(p.x) + std::abs(p.y) == 1.0f)
+          return -1.0f;
+
+        return 0.0f;
+      },
+      false);
+
+  createMask(
+      "Strong Sharpen", 3, 3,
+      [](glm::vec2 p, int x, int y, int index) {
+        if (p.x == 0.0f && p.y == 0.0f)
+          return 9.0f;
+
+        return -1.0f;
+      },
+      false);
+
+  createMask(
+      "High Pass", 3, 3,
+      [](glm::vec2 p, int x, int y, int index) {
+        if (p.x == 0.0f && p.y == 0.0f)
+          return 8.0f;
+        return -1.0f;
+      },
+      false);
+
+  // =====================================================
+  // EDGE DETECTION
+  // =====================================================
+
+  createMask(
+      "Sobel X", 3, 3,
+      [](glm::vec2 p, int x, int y, int index) {
+        const float kernel[3][3] = {{-1, 0, 1}, {-2, 0, 2}, {-1, 0, 1}};
+        return kernel[y][x];
+      },
+      false);
+
+  createMask(
+      "Sobel Y", 3, 3,
+      [](glm::vec2 p, int x, int y, int index) {
+        const float kernel[3][3] = {{-1, -2, -1}, {0, 0, 0}, {1, 2, 1}};
+        return kernel[y][x];
+      },
+      false);
+
+  createMask(
+      "Laplacian 8", 3, 3,
+      [](glm::vec2 p, int x, int y, int index) {
+        if (p.x == 0.0f && p.y == 0.0f)
+          return 8.0f;
+        return -1.0f;
+      },
+      false);
+
+  // =====================================================
+  // STYLE
+  // =====================================================
+
+  createMask(
+      "Emboss", 3, 3,
+      [](glm::vec2 p, int x, int y, int index) {
+        const float kernel[3][3] = {{-2, -1, 0}, {-1, 1, 1}, {0, 1, 2}};
+        return kernel[y][x];
+      },
+      false);
+
+  createMask(
+      "Outline", 3, 3,
+      [](glm::vec2 p, int x, int y, int index) {
+        if (p.x == 0.0f && p.y == 0.0f)
+          return -8.0f;
+        return 1.0f;
+      },
+      false);
+}
+
 GLuint loadShader(const char *fileName, GLenum type) {
   unsigned int fileLen;
   char *source = loadStringFromFile(fileName, fileLen);
@@ -539,7 +745,26 @@ unsigned int loadTex(const char *fileName) {
   return texId;
 }
 
-void usePPProgram(const PPProgram ppp, int outFBO, int colorTex) {
+void usePPEfect(const int ppIndex, int outFBO, int colorTex) {
+  PPEfect &effect = ppPipeline[ppIndex];
+
+  PPProgram ppp;
+  switch (effect) {
+  case _SIZE:
+  case NONE:
+    return;
+    break;
+  case TONEMAPING:
+    ppp = tonemapping;
+    break;
+  case CONVOLUTION:
+    ppp = convolution;
+    break;
+  case DOF:
+    ppp = dof;
+    break;
+  }
+
   glBindFramebuffer(GL_FRAMEBUFFER, outFBO);
   glUseProgram(ppp.program);
 
@@ -555,7 +780,20 @@ void usePPProgram(const PPProgram ppp, int outFBO, int colorTex) {
   if (ppp.uDepthTexPP != -1) {
     glActiveTexture(GL_TEXTURE0 + 1);
     glBindTexture(GL_TEXTURE_2D, renderTargetNormal.depthBuffTexId);
-    glUniform1i(ppp.uDepthTexPP, 0);
+    glUniform1i(ppp.uDepthTexPP, 1);
+  }
+
+  if (effect == PPEfect::DOF && uFocalDistance != -1)
+    glUniform1f(uFocalDistance, ppPipelinParam2[ppIndex]);
+
+  if (effect == PPEfect::DOF || effect == PPEfect::CONVOLUTION) {
+    const auto &mask = convMask[ppPipelinParam1[ppIndex]];
+    if (uMaskSize != -1)
+      glUniform1i(uMaskSize, mask.size);
+    if (uMask != -1)
+      glUniform1fv(uMask, mask.size, mask.mask.data());
+    if (uTexIdx != -1)
+      glUniform2fv(uTexIdx, mask.size, &mask.texId[0].x);
   }
 
   glBindVertexArray(planeVAO);
@@ -614,16 +852,17 @@ void renderFunc() {
     renderCube();
   }
 
+  glEnable(GL_BLEND);
+  glEnable(GL_BLEND);
+  glBlendEquation(GL_FUNC_ADD);
+  glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA);
+  glBlendColor(0.0f, 0.0f, 0.0f, motionBlurParam);
+
   blitFBO(renderTargetMSAA.renderFBO, renderTargetNormal.renderFBO);
 
   blitFBO(renderTargetNormal.renderFBO, ppFBOs[currentFBO].fbo);
 
   const int numFBO = ppFBOs.size();
-
-  ppPipeline[0] = PPEfect::CONVOLUTION;
-  ppPipeline[1] = PPEfect::CONVOLUTION;
-  ppPipeline[2] = PPEfect::CONVOLUTION;
-  ppPipeline[3] = PPEfect::CONVOLUTION;
 
   for (int i = 0; i < ppPipeline.size(); i++) {
     auto &efect = ppPipeline[i];
@@ -632,10 +871,7 @@ void renderFunc() {
 
     int current = currentFBO;
     int next = (currentFBO + 1) % numFBO;
-
-    PPProgram &efect_program = convolution;
-    usePPProgram(efect_program, ppFBOs[next].fbo,
-                 ppFBOs[current].colorBuffTexId);
+    usePPEfect(i, ppFBOs[next].fbo, ppFBOs[current].colorBuffTexId);
 
     currentFBO = next;
   }
@@ -644,6 +880,7 @@ void renderFunc() {
 
   glEnable(GL_CULL_FACE);
   glEnable(GL_DEPTH_TEST);
+  glDisable(GL_BLEND);
 }
 
 void renderCube() {
@@ -700,8 +937,8 @@ void resizeRenderFBOs(unsigned int w, unsigned int h) {
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_FLOAT, NULL);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 
   glBindTexture(GL_TEXTURE_2D, renderTargetNormal.depthBuffTexId);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, w, h, 0,
@@ -731,8 +968,8 @@ void resizePPFBOs(unsigned int w, unsigned int h) {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_FLOAT, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 
     glBindFramebuffer(GL_FRAMEBUFFER, fbo.fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
@@ -759,7 +996,74 @@ void blitFBO(const int source, const int destination) {
                     GL_NEAREST);
 }
 
-void idleFunc() { angle = (angle > PI * 2.0f) ? 0 : angle + 0.02f; }
+void idleFunc() { angle = (angle > PI * 2.0f) ? 0 : angle + 0.002f; }
 
-void keyboardFunc(GLFWwindow *w, unsigned int codepoint) {}
+void keyboardFunc(GLFWwindow *w, unsigned int codepoint) {
+  const std::map<char, int> topRowDic = {
+      {'q', 0}, {'w', 1}, {'e', 2}, {'r', 3}, {'t', 4},
+      {'y', 5}, {'u', 6}, {'i', 7}, {'o', 8},
+  };
+  const std::map<char, int> bottomRowDic = {
+      {'a', 0}, {'s', 1}, {'d', 2}, {'f', 3}, {'g', 4},
+      {'h', 5}, {'j', 6}, {'k', 7}, {'l', 8},
+  };
+
+  char key = (char)codepoint;
+  int numTouched = -1;
+  int topRowTouched = -1;
+  int bottomRowTouched = -1;
+
+  if (key == 'm') {
+    motionBlurParam = motionBlurParam + 0.05f;
+    if (motionBlurParam > 1.0)
+      motionBlurParam = 0.0f;
+    std::cout << "Motion blur alpha set to " << motionBlurParam << std::endl;
+  }
+
+  if (key >= '1' && key <= '9') {
+    numTouched = key - '1';
+  }
+
+  if (topRowDic.count(key)) {
+    topRowTouched = topRowDic.at(key);
+  }
+  if (bottomRowDic.count(key)) {
+    bottomRowTouched = bottomRowDic.at(key);
+  }
+
+  if (numTouched != -1) {
+    ppPipeline[numTouched] =
+        PPEfect((int(ppPipeline[numTouched]) + 1) % int(PPEfect::_SIZE));
+    ppPipelinParam1[numTouched] = 0;
+    ppPipelinParam2[numTouched] = -25.0f;
+    std::cout << "Post processing efect number " << numTouched << " set to "
+              << PPEfectName[ppPipeline[numTouched]] << std::endl;
+  }
+  if (topRowTouched != -1) {
+    ppPipelinParam1[topRowTouched] =
+        (ppPipelinParam1[topRowTouched] + 1) % convMask.size();
+    std::cout << "Convolution mask of effect " << topRowTouched << " set to "
+              << convMask[ppPipelinParam1[topRowTouched]].name << std::endl;
+  }
+  if (bottomRowTouched != -1) {
+    ppPipelinParam2[bottomRowTouched] =
+        ppPipelinParam2[bottomRowTouched] - 0.2f;
+    if (ppPipelinParam2[bottomRowTouched] < -40)
+      ppPipelinParam2[bottomRowTouched] = 0.0f;
+    std::cout << "Focal distance of effect " << bottomRowTouched << " set to "
+              << ppPipelinParam2[bottomRowTouched] << std::endl;
+  }
+
+  if (numTouched != -1 || topRowTouched != -1 || bottomRowTouched != -1) {
+    auto printPPIndex = [&](int idx) {
+      std::cout << PPEfectName[ppPipeline[idx]] << "|"
+                << convMask[ppPipelinParam1[idx]].name << "|"
+                << ppPipelinParam2[idx] << std::endl;
+    };
+    std::cout << "Effect|Convolution mask|DOF" << std::endl;
+    std::cout << "============================" << std::endl;
+    for (int i = 0; i < ppPipelinParam1.size(); i++)
+      printPPIndex(i);
+  }
+}
 void mouseFunc(GLFWwindow *w, int button, int action, int mods) {}
