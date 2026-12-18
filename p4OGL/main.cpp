@@ -37,9 +37,18 @@ glm::mat4 model = glm::mat4(1.0f);
 //////////////////////////////////////////////////////////////
 // Variables to access OpenGL Objects
 //////////////////////////////////////////////////////////////
-enum PPEfect { NONE = 0, CONVOLUTION, TONEMAPING, DOF, _SIZE_PPE };
-const std::string PPEfectName[] = {"None", "Convolution", "Tone mapping",
-                                   "Depth of field"};
+enum PPEffect {
+  NONE = 0,
+  CONVOLUTION,
+  TONEMAPING,
+  DOF,
+  SEPARABLE_GAUSS,
+  BLOOM,
+  _SIZE_PPE
+};
+const std::string PPEfectName[] = {
+    "None",           "Convolution",          "Tone mapping",
+    "Depth of field", "Separable gauss blur", "Bloom"};
 
 const std::vector<std::string> ToneMappingNames = {
     "None",        "Reinhard",         "ACES film", "Exposure Mapping",
@@ -58,17 +67,6 @@ struct PPRasterProgram {
     glDetachShader(program, fshader);
     glDeleteShader(vshader);
     glDeleteShader(fshader);
-    glDeleteProgram(program);
-  }
-};
-struct PPComputeProgram {
-  unsigned int shader;
-  unsigned int program;
-  unsigned int uColorTexPP;
-  unsigned int uDepthTexPP;
-  void destroy() {
-    glDetachShader(program, shader);
-    glDeleteShader(shader);
     glDeleteProgram(program);
   }
 };
@@ -105,7 +103,8 @@ float angle = 0.0f;
 // Postprocessing
 PPRasterProgram tonemapping;
 PPRasterProgram convolution;
-PPComputeProgram separableGauss;
+PPRasterProgram bloom1;
+PPRasterProgram bloom2;
 
 unsigned int uToneMappingMode;
 unsigned int uToneMappingFloat;
@@ -114,10 +113,12 @@ unsigned int uMaskSize;
 unsigned int uTexIdx;
 unsigned int uMask;
 std::vector<ConvMask> convMask;
+std::vector<ConvMask> separableConvMask;
+int verticalMaskOffset = 5;
 
 RenderFBO renderTargetMSAA, renderTargetNormal;
 std::vector<FBO> ppFBOs(3);
-std::vector<PPEfect> ppPipeline(9, PPEfect::NONE);
+std::vector<PPEffect> ppPipeline(9, PPEffect::NONE);
 std::vector<int> ppPipelinParam1(9, 0);
 std::vector<float> ppPipelinParam2(9, 0.0);
 int currentFBO = 0;
@@ -545,7 +546,7 @@ void initConvolutionMasks() {
   auto createMask =
       [&](const std::string &name, int width, int height,
           const std::function<float(glm::vec2, int, int, int)> &weightFunction,
-          bool normalize = true) {
+          bool normalize = true, std::vector<ConvMask> &vector = convMask) {
         ConvMask m;
         m.name = name;
         m.size = width * height;
@@ -579,7 +580,7 @@ void initConvolutionMasks() {
             m.mask[i] /= sum;
         }
 
-        convMask.push_back(std::move(m));
+        vector.push_back(std::move(m));
       };
 
   // Identity
@@ -610,15 +611,14 @@ void initConvolutionMasks() {
     createMask("Box Blur " + std::to_string(i) + "x" + std::to_string(i), i, i,
                boxLambda);
 
-  createMask("Horizontal 11x11", 11, 11,
+  createMask("Horizontal 11x1", 11, 1,
              [](glm::vec2 p, int x, int y, int index) {
                return p.y == 0.0f ? 1.0f : 0.0f;
              });
 
-  createMask("Vertical 11x11", 11, 11,
-             [](glm::vec2 p, int x, int y, int index) {
-               return p.x == 0.0f ? 1.0f : 0.0f;
-             });
+  createMask("Vertical 1x11", 1, 11, [](glm::vec2 p, int x, int y, int index) {
+    return p.x == 0.0f ? 1.0f : 0.0f;
+  });
 
   createMask("Diagonal 11x11", 11, 11,
              [](glm::vec2 p, int x, int y, int index) {
@@ -710,6 +710,21 @@ void initConvolutionMasks() {
         return 1.0f;
       },
       false);
+
+  // =====================================================
+  // Separable gauss blur
+  // =====================================================
+
+  for (int i = 3; i < 12; i += 2)
+    createMask("Horizontal gaussian Blur " + std::to_string(i) + "x1", i, 1,
+               gaussLamda, false, separableConvMask);
+
+  // Save offset
+  verticalMaskOffset = separableConvMask.size();
+
+  for (int i = 3; i < 12; i += 2)
+    createMask("Vertical gaussian Blur 1x" + std::to_string(i), 1, i,
+               gaussLamda, true, separableConvMask);
 }
 
 GLuint loadShader(const char *fileName, GLenum type) {
@@ -771,8 +786,9 @@ unsigned int loadTex(const char *fileName) {
   return texId;
 }
 
-void usePPEfect(const int ppIndex, int outFBO, int colorTex) {
-  PPEfect &effect = ppPipeline[ppIndex];
+void usePPEfect(const int ppIndex, int outFBO, int colorTex,
+                bool alternative = false) {
+  PPEffect &effect = ppPipeline[ppIndex];
 
   PPRasterProgram ppp;
   switch (effect) {
@@ -784,10 +800,12 @@ void usePPEfect(const int ppIndex, int outFBO, int colorTex) {
     ppp = tonemapping;
     break;
   case CONVOLUTION:
-    ppp = convolution;
-    break;
+  case SEPARABLE_GAUSS:
   case DOF:
     ppp = convolution;
+    break;
+  case BLOOM:
+    ppp = alternative ? bloom1 : bloom2;
     break;
   }
 
@@ -809,16 +827,23 @@ void usePPEfect(const int ppIndex, int outFBO, int colorTex) {
     glUniform1i(ppp.uDepthTexPP, 1);
   }
 
-  if (effect == PPEfect::TONEMAPING && uToneMappingMode != -1) {
+  if (effect == PPEffect::TONEMAPING && uToneMappingMode != -1) {
     glUniform1i(uToneMappingMode, ppPipelinParam1[ppIndex]);
     glUniform1f(uToneMappingFloat, ppPipelinParam2[ppIndex]);
   }
 
-  if (effect == PPEfect::DOF && uFocalDistance != -1)
+  if (effect == PPEffect::DOF && uFocalDistance != -1)
     glUniform1f(uFocalDistance, ppPipelinParam2[ppIndex]);
 
-  if (effect == PPEfect::DOF || effect == PPEfect::CONVOLUTION) {
-    const auto &mask = convMask[ppPipelinParam1[ppIndex]];
+  if (effect == PPEffect::DOF || effect == PPEffect::CONVOLUTION ||
+      effect == PPEffect::SEPARABLE_GAUSS) {
+    int idx = ppPipelinParam1[ppIndex];
+    if (alternative)
+      idx += verticalMaskOffset;
+    ConvMask mask = convMask[idx];
+    if (effect == PPEffect::SEPARABLE_GAUSS) {
+      mask = separableConvMask[idx];
+    }
     if (uMaskSize != -1)
       glUniform1i(uMaskSize, mask.size);
     if (uMask != -1)
@@ -828,7 +853,7 @@ void usePPEfect(const int ppIndex, int outFBO, int colorTex) {
 
     if (uFocalDistance != -1)
       glUniform1f(uFocalDistance,
-                  effect == PPEfect::DOF ? ppPipelinParam2[ppIndex] : 1.0);
+                  effect == PPEffect::DOF ? ppPipelinParam2[ppIndex] : 1.0);
   }
 
   glBindVertexArray(planeVAO);
@@ -900,15 +925,37 @@ void renderFunc() {
   const int numFBO = ppFBOs.size();
 
   for (int i = 0; i < ppPipeline.size(); i++) {
-    auto &efect = ppPipeline[i];
-    if (efect == PPEfect::NONE)
+    auto &effect = ppPipeline[i];
+    if (effect == PPEffect::NONE)
       continue;
 
     int current = currentFBO;
     int next = (currentFBO + 1) % numFBO;
-    usePPEfect(i, ppFBOs[next].fbo, ppFBOs[current].colorBuffTexId);
+    int prev = (currentFBO + 2) % numFBO;
 
-    currentFBO = next;
+    if (effect == PPEffect::SEPARABLE_GAUSS) {
+      std::cout << "HEY" << current << "," << next << "|" << ppPipelinParam1[i]
+                << "," << ppPipelinParam1[i] + verticalMaskOffset << std::endl;
+      usePPEfect(PPEffect::CONVOLUTION, ppFBOs[next].fbo,
+                 ppFBOs[current].colorBuffTexId, false);
+      usePPEfect(PPEffect::CONVOLUTION, ppFBOs[current].colorBuffTexId,
+                 ppFBOs[next].fbo, true);
+    } else if (effect == PPEffect::BLOOM) {
+      usePPEfect(PPEffect::BLOOM, ppFBOs[next].fbo,
+                 ppFBOs[current].colorBuffTexId, false);
+      usePPEfect(PPEffect::CONVOLUTION, ppFBOs[prev].fbo,
+                 ppFBOs[next].colorBuffTexId, false);
+      usePPEfect(PPEffect::CONVOLUTION, ppFBOs[next].colorBuffTexId,
+                 ppFBOs[prev].fbo, true);
+      usePPEfect(PPEffect::BLOOM, ppFBOs[current].fbo,
+                 ppFBOs[next].colorBuffTexId, true);
+    } else {
+      usePPEfect(i, ppFBOs[next].fbo, ppFBOs[current].colorBuffTexId);
+    }
+
+    if (effect != PPEffect::SEPARABLE_GAUSS && effect != PPEffect::BLOOM) {
+      currentFBO = next;
+    }
   }
 
   blitFBO(ppFBOs[currentFBO].fbo, 0);
@@ -1068,11 +1115,11 @@ void keyboardFunc(GLFWwindow *w, unsigned int codepoint) {
 
   if (numTouched != -1) {
     ppPipeline[numTouched] =
-        PPEfect((int(ppPipeline[numTouched]) + 1) % int(PPEfect::_SIZE_PPE));
+        PPEffect((int(ppPipeline[numTouched]) + 1) % int(PPEffect::_SIZE_PPE));
 
     ppPipelinParam1[numTouched] = 0;
 
-    if (ppPipeline[topRowTouched] == PPEfect::DOF) {
+    if (ppPipeline[topRowTouched] == PPEffect::DOF) {
       ppPipelinParam2[numTouched] = -25.0f;
     } else {
       ppPipelinParam2[numTouched] = 0.0f;
@@ -1083,37 +1130,34 @@ void keyboardFunc(GLFWwindow *w, unsigned int codepoint) {
   }
 
   if (topRowTouched != -1) {
-    if (ppPipeline[topRowTouched] == PPEfect::CONVOLUTION ||
-        ppPipeline[topRowTouched] == PPEfect::DOF) {
-
-      ppPipelinParam1[topRowTouched] =
-          (ppPipelinParam1[topRowTouched] + 1) % convMask.size();
+    int &p1 = ppPipelinParam1[topRowTouched];
+    if (ppPipeline[topRowTouched] == PPEffect::CONVOLUTION ||
+        ppPipeline[topRowTouched] == PPEffect::DOF) {
+      p1 = (p1 + 1) % convMask.size();
       std::cout << "Convolution mask of effect " << topRowTouched << " set to "
-                << convMask[ppPipelinParam1[topRowTouched]].name << std::endl;
-    } else if (ppPipeline[topRowTouched] == PPEfect::TONEMAPING) {
-      ppPipelinParam1[topRowTouched] =
-          (ppPipelinParam1[topRowTouched] + 1) % ToneMappingNames.size();
+                << convMask[p1].name << std::endl;
+    } else if (ppPipeline[topRowTouched] == PPEffect::SEPARABLE_GAUSS) {
+      p1 = (p1 + 1) % verticalMaskOffset;
+      std::cout << "Separable convolution mask of effect " << topRowTouched
+                << " set to " << convMask[p1].name << " and "
+                << convMask[p1 + verticalMaskOffset].name << std::endl;
+    } else if (ppPipeline[topRowTouched] == PPEffect::TONEMAPING) {
+      p1 = (p1 + 1) % ToneMappingNames.size();
       std::cout << "Tone mapping mode of effect " << topRowTouched << " set to "
-                << ToneMappingNames[ppPipelinParam1[topRowTouched]]
-                << std::endl;
+                << ToneMappingNames[p1] << std::endl;
     }
   }
 
   if (bottomRowTouched != -1) {
-    if (ppPipeline[bottomRowTouched] == PPEfect::DOF) {
-      ppPipelinParam2[bottomRowTouched] =
-          ppPipelinParam2[bottomRowTouched] - 0.2f;
-      if (ppPipelinParam2[bottomRowTouched] < -40)
-        ppPipelinParam2[bottomRowTouched] = 0.0f;
+    float &p2 = ppPipelinParam2[bottomRowTouched];
+    if (ppPipeline[bottomRowTouched] == PPEffect::DOF) {
+      p2 = glm::mod(p2 - 0.2f, -40.0f);
       std::cout << "Focal distance of effect " << bottomRowTouched << " set to "
-                << ppPipelinParam2[bottomRowTouched] << std::endl;
-    } else if (ppPipeline[bottomRowTouched] == PPEfect::TONEMAPING) {
-      ppPipelinParam2[bottomRowTouched] =
-          ppPipelinParam2[bottomRowTouched] + 0.1f;
-      if (ppPipelinParam2[bottomRowTouched] > 4.0)
-        ppPipelinParam2[bottomRowTouched] = 0.0f;
-      std::cout << "Tone mapping float " << bottomRowTouched << " set to "
-                << ppPipelinParam2[bottomRowTouched] << std::endl;
+                << p2 << std::endl;
+    } else if (ppPipeline[bottomRowTouched] == PPEffect::TONEMAPING) {
+      p2 = glm::mod(p2 + 0.1f, 4.0f);
+      std::cout << "Tone mapping float " << bottomRowTouched << " set to " << p2
+                << std::endl;
     }
   }
 
@@ -1126,18 +1170,24 @@ void keyboardFunc(GLFWwindow *w, unsigned int codepoint) {
 
       std::string p1Name, p2Name;
 
-      if (ppPipeline[idx] == PPEfect::CONVOLUTION ||
-          ppPipeline[idx] == PPEfect::DOF) {
+      if (ppPipeline[idx] == PPEffect::CONVOLUTION ||
+          ppPipeline[idx] == PPEffect::DOF) {
 
         p1Name = convMask[ppPipelinParam1[idx]].name;
 
-      } else if (ppPipeline[idx] == PPEfect::TONEMAPING) {
+      } else if (ppPipeline[idx] == PPEffect::SEPARABLE_GAUSS) {
+
+        p1Name =
+            separableConvMask[ppPipelinParam1[idx]].name + "," +
+            separableConvMask[ppPipelinParam1[idx] + verticalMaskOffset].name;
+
+      } else if (ppPipeline[idx] == PPEffect::TONEMAPING) {
 
         p1Name = ToneMappingNames[ppPipelinParam1[idx]];
       }
 
-      if (ppPipeline[idx] == PPEfect::DOF ||
-          ppPipeline[idx] == PPEfect::TONEMAPING) {
+      if (ppPipeline[idx] == PPEffect::DOF ||
+          ppPipeline[idx] == PPEffect::TONEMAPING) {
         p2Name = std::to_string(ppPipelinParam2[idx]);
       }
 

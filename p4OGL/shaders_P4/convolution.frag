@@ -36,6 +36,7 @@ void main() {
             color += texture(colorTex, iidx, 0.0) * mask[i];
         }
         outColor = color;
+        outColor = vec4(vec3(float(maskSize)/11),1.0);
     } else {
         float depth = texture(depthTex, texCoord).r;
         depth = LinearizeDepth(depth);
