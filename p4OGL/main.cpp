@@ -41,8 +41,10 @@ enum PPEfect { NONE = 0, CONVOLUTION, TONEMAPING, DOF, _SIZE_PPE };
 const std::string PPEfectName[] = {"None", "Convolution", "Tone mapping",
                                    "Depth of field"};
 
-enum TONE_MAPPING_MODES { ACES = 0, OTHER, _SIZE_TMM };
-const std::string ToneMappingNames[] = {"ACES Film", "Other"};
+const std::vector<std::string> ToneMappingNames = {
+    "None",        "Reinhard",         "ACES film", "Exposure Mapping",
+    "Uncharted 2", "Gamma Correction", "Grayscale", "Filmic",
+    "Negative"};
 
 struct PPRasterProgram {
   unsigned int vshader;
@@ -106,6 +108,7 @@ PPRasterProgram convolution;
 PPComputeProgram separableGauss;
 
 unsigned int uToneMappingMode;
+unsigned int uToneMappingFloat;
 unsigned int uFocalDistance;
 unsigned int uMaskSize;
 unsigned int uTexIdx;
@@ -445,6 +448,9 @@ void initShaderPostprocessing(PPRasterProgram &ppp, const char *vname,
   uLoc = glGetUniformLocation(ppp.program, "toneMappingMode");
   if (uLoc != -1)
     uToneMappingMode = uLoc;
+  uLoc = glGetUniformLocation(ppp.program, "toneMappingFloat");
+  if (uLoc != -1)
+    uToneMappingFloat = uLoc;
   uLoc = glGetUniformLocation(ppp.program, "maskSize");
   if (uLoc != -1)
     uMaskSize = uLoc;
@@ -803,8 +809,10 @@ void usePPEfect(const int ppIndex, int outFBO, int colorTex) {
     glUniform1i(ppp.uDepthTexPP, 1);
   }
 
-  if (effect == PPEfect::TONEMAPING && uToneMappingMode != -1)
+  if (effect == PPEfect::TONEMAPING && uToneMappingMode != -1) {
     glUniform1i(uToneMappingMode, ppPipelinParam1[ppIndex]);
+    glUniform1f(uToneMappingFloat, ppPipelinParam2[ppIndex]);
+  }
 
   if (effect == PPEfect::DOF && uFocalDistance != -1)
     glUniform1f(uFocalDistance, ppPipelinParam2[ppIndex]);
@@ -1061,8 +1069,15 @@ void keyboardFunc(GLFWwindow *w, unsigned int codepoint) {
   if (numTouched != -1) {
     ppPipeline[numTouched] =
         PPEfect((int(ppPipeline[numTouched]) + 1) % int(PPEfect::_SIZE_PPE));
+
     ppPipelinParam1[numTouched] = 0;
-    ppPipelinParam2[numTouched] = -25.0f;
+
+    if (ppPipeline[topRowTouched] == PPEfect::DOF) {
+      ppPipelinParam2[numTouched] = -25.0f;
+    } else {
+      ppPipelinParam2[numTouched] = 0.0f;
+    }
+
     std::cout << "Post processing efect number " << numTouched << " set to "
               << PPEfectName[ppPipeline[numTouched]] << std::endl;
   }
@@ -1077,7 +1092,7 @@ void keyboardFunc(GLFWwindow *w, unsigned int codepoint) {
                 << convMask[ppPipelinParam1[topRowTouched]].name << std::endl;
     } else if (ppPipeline[topRowTouched] == PPEfect::TONEMAPING) {
       ppPipelinParam1[topRowTouched] =
-          (ppPipelinParam1[topRowTouched] + 1) % TONE_MAPPING_MODES::_SIZE_TMM;
+          (ppPipelinParam1[topRowTouched] + 1) % ToneMappingNames.size();
       std::cout << "Tone mapping mode of effect " << topRowTouched << " set to "
                 << ToneMappingNames[ppPipelinParam1[topRowTouched]]
                 << std::endl;
@@ -1091,6 +1106,13 @@ void keyboardFunc(GLFWwindow *w, unsigned int codepoint) {
       if (ppPipelinParam2[bottomRowTouched] < -40)
         ppPipelinParam2[bottomRowTouched] = 0.0f;
       std::cout << "Focal distance of effect " << bottomRowTouched << " set to "
+                << ppPipelinParam2[bottomRowTouched] << std::endl;
+    } else if (ppPipeline[bottomRowTouched] == PPEfect::TONEMAPING) {
+      ppPipelinParam2[bottomRowTouched] =
+          ppPipelinParam2[bottomRowTouched] + 0.1f;
+      if (ppPipelinParam2[bottomRowTouched] > 4.0)
+        ppPipelinParam2[bottomRowTouched] = 0.0f;
+      std::cout << "Tone mapping float " << bottomRowTouched << " set to "
                 << ppPipelinParam2[bottomRowTouched] << std::endl;
     }
   }
@@ -1114,7 +1136,8 @@ void keyboardFunc(GLFWwindow *w, unsigned int codepoint) {
         p1Name = ToneMappingNames[ppPipelinParam1[idx]];
       }
 
-      if (ppPipeline[idx] == PPEfect::DOF) {
+      if (ppPipeline[idx] == PPEfect::DOF ||
+          ppPipeline[idx] == PPEfect::TONEMAPING) {
         p2Name = std::to_string(ppPipelinParam2[idx]);
       }
 
