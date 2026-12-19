@@ -729,14 +729,14 @@ void initConvolutionMasks() {
   // =====================================================
 
   for (int i = 3; i < 18; i += 2)
-    createMask("Horizontal gaussian Blur " + std::to_string(i) + "x1", i, 1,
+    createMask("Horizontal gauss (s=3) " + std::to_string(i) + "x1", i, 1,
                gaussLamdaHard, true, separableConvMask);
 
   // Save offset
   verticalMaskOffset = separableConvMask.size();
 
   for (int i = 3; i < 18; i += 2)
-    createMask("Vertical gaussian Blur 1x" + std::to_string(i), 1, i,
+    createMask("Vertical gauss (s=3) 1x" + std::to_string(i), 1, i,
                gaussLamdaHard, true, separableConvMask);
 }
 
@@ -928,7 +928,6 @@ void renderFunc() {
   }
 
   glEnable(GL_BLEND);
-  glEnable(GL_BLEND);
   glBlendEquation(GL_FUNC_ADD);
   glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA);
   glBlendColor(0.0f, 0.0f, 0.0f, motionBlurParam);
@@ -1094,7 +1093,7 @@ void blitFBO(const int source, const int destination) {
                     GL_NEAREST);
 }
 
-void idleFunc() { angle = (angle > PI * 2.0f) ? 0 : angle + 0.002f; }
+void idleFunc() { angle = (angle > PI * 2.0f) ? 0 : angle + 0.002f; angle = 10.0f; }
 
 void keyboardFunc(GLFWwindow *w, unsigned int codepoint) {
   // Is this func ugly? Yes
