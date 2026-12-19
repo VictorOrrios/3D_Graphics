@@ -20,10 +20,8 @@ uniform vec2 texIdx[MAX_MASK_SIZE];
 uniform float mask[MAX_MASK_SIZE];
 
 float LinearizeDepth(float depth) {
-    float z = depth * 2.0 - 1.0;
-
-    return -(2.0 * nearPlane * farPlane) /
-        (farPlane + nearPlane - z * (farPlane - nearPlane));
+    return -(nearPlane * farPlane) /
+        (farPlane + nearPlane - depth * (farPlane - nearPlane));
 }
 
 void main() {
