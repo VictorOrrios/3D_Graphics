@@ -22,7 +22,7 @@ uniform float mask[MAX_MASK_SIZE];
 float LinearizeDepth(float depth) {
     float z = depth * 2.0 - 1.0;
 
-    return -(2.0 * nearPlane * farPlane) /
+    return -(nearPlane * farPlane) /
         (farPlane + nearPlane - z * (farPlane - nearPlane));
 }
 
